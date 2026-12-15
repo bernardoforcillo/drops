@@ -8,6 +8,8 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 - **`drops/duckdb`: DuckDB as a sixth dialect.** Typed tables and
   columns over DuckDB's types, sequences and enum types, SELECT /

@@ -102,7 +102,10 @@ func TestPumpRunStopsWhileBackingOff(t *testing.T) {
 	cancel()
 
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run returned %v after cancellation, want nil", err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("Run did not return after its context was cancelled; the backoff sleep ignores it")
 	}

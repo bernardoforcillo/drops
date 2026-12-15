@@ -441,7 +441,8 @@ Differences that matter:
   optimistic: a write to a row another open transaction wrote fails at
   once. `WithRetry(DefaultRetryPolicy())` makes `InTx` re-run the
   transaction on that error (and only that one — a duplicate key at
-  commit is not retried).
+  commit is not retried). A conflict on an attached DuckLake catalogue,
+  which surfaces at commit, counts too.
 - **Keyset pagination.** `NewCursorSpec(KeyDesc(At), KeyAsc(ID))`,
   `After(spec, cursor)` on a SELECT and `Page(ctx, spec, cursor, n)` on
   an entity query, with an opaque typed cursor.

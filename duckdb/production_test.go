@@ -116,6 +116,14 @@ func TestIsConflictMatchesDuckDBsMessage(t *testing.T) {
 	if !duckdb.IsConflict(errors.New("TransactionContext Error: Conflict on update!")) {
 		t.Error("the update conflict was not recognised")
 	}
+	// What DuckLake reports, verbatim, when another process committed first.
+	if !duckdb.IsConflict(errors.New("TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.\n" +
+		`Transaction conflict - attempting to insert into table with index "2" - but another transaction has deleted inlined data from it`)) {
+		t.Error("the DuckLake conflict was not recognised")
+	}
+	if duckdb.IsConflict(errors.New("TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.\nconnection refused")) {
+		t.Error("a DuckLake commit that failed for another reason is not a conflict")
+	}
 	if duckdb.IsConflict(errors.New(`TransactionContext Error: Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "5"`)) {
 		t.Error("a duplicate key is not a conflict a retry can cure")
 	}

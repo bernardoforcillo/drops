@@ -8,6 +8,14 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-15
+
+### Fixed
+- **`drops/duckdb`: `WithRetry` retries DuckLake's conflicts.** DuckLake
+  words a write-write conflict differently from DuckDB ("Transaction
+  conflict - attempting to ..."), so `IsConflict` missed it and `InTx`
+  returned the error without trying again.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added

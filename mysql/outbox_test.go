@@ -433,6 +433,9 @@ func TestDrainAggregateTakesAndReleasesTheLock(t *testing.T) {
 	if d.countContaining("RELEASE_LOCK") != 1 {
 		t.Errorf("the named lock was not released:\n%s", strings.Join(d.queries, "\n"))
 	}
+	if d.countContaining("COMMIT") != 1 {
+		t.Errorf("the work was not committed before the release:\n%s", strings.Join(d.queries, "\n"))
+	}
 	// The aggregate predicate has to be NULL-safe: an event emitted
 	// without an aggregate type still belongs to its id's stream.
 	q, _ := d.queryContaining(t, "aggregateID` = ?")
@@ -459,6 +462,9 @@ func TestDrainAggregateReleasesTheLockWhenTheCallbackFails(t *testing.T) {
 	}
 	if d.countContaining("RELEASE_LOCK") != 1 {
 		t.Error("a failing callback must still release the lock")
+	}
+	if d.countContaining("COMMIT") != 0 {
+		t.Error("a failing callback must not be committed")
 	}
 }
 

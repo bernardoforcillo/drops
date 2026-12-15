@@ -538,6 +538,15 @@ func lockingClause(m DrainLocking) string {
 // mid-callback the server releases the lock when the connection drops,
 // which is the same backstop pg relies on.
 //
+// # Why the commit comes before the release
+//
+// Releasing the lock while the transaction is still open lets another
+// worker take it and read the aggregate before this one's publishedAt
+// writes are visible, so it delivers the same events again. Once the
+// driver's Commit returns, the session is back in the pool and the lock
+// can no longer be released from it. So the COMMIT is issued as a
+// statement on the session, and the release follows it.
+//
 // # Why the transaction is opened on a context of its own
 //
 // The release has to run on the session that took the lock, and that
@@ -628,7 +637,18 @@ func (o *Outbox) DrainAggregate(ctx context.Context, aggregateType, aggregateID 
 		// it. Returning it rolls the transaction back, which is what a
 		// cancelled caller got before — the difference is only that
 		// the lock is still releasable when it happens.
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, nested := o.db.drv.(drops.Tx); nested {
+			// The outer transaction is the caller's to commit.
+			return nil
+		}
+		// Commit here, before the deferred release, rather than leave it
+		// to InTx: see "Why the commit comes before the release". InTx's
+		// own COMMIT then finds no transaction open, which MySQL accepts.
+		_, err = tx.Exec(context.WithoutCancel(ctx), "COMMIT")
+		return err
 	})
 }
 

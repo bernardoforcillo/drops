@@ -15,6 +15,11 @@ once a 1.0 is cut.
   words a write-write conflict differently from DuckDB ("Transaction
   conflict - attempting to ..."), so `IsConflict` missed it and `InTx`
   returned the error without trying again.
+- **`drops/mysql`: the per-aggregate outbox no longer delivers twice.**
+  `DrainAggregate` released its named lock before its transaction
+  committed, so a second worker could take the lock, read the same
+  events as still pending and deliver them again. The commit now comes
+  first.
 
 ## [0.7.0] - 2026-12-15
 

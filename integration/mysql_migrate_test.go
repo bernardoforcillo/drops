@@ -39,15 +39,15 @@ func TestMySQLMigratorAppliesInOrderAndIsIdempotent(t *testing.T) {
 	t.Cleanup(func() { _, _ = db.Exec(ctx, "DROP TABLE IF EXISTS `"+tbl+"`") })
 
 	m := mysqlMigrator(t, db).
-		AddSQL("0001", "create", fmt.Sprintf("CREATE TABLE `%s` (id BIGINT PRIMARY KEY)", tbl),
-			fmt.Sprintf("DROP TABLE `%s`", tbl)).
-		AddSQL("0002", "add_email", fmt.Sprintf("ALTER TABLE `%s` ADD COLUMN email VARCHAR(255)", tbl),
-			fmt.Sprintf("ALTER TABLE `%s` DROP COLUMN email", tbl))
+		AddSQL("0001", "create", fmt.Sprintf("CREATE TABLE %s (id BIGINT PRIMARY KEY)", myIdent(tbl)),
+			fmt.Sprintf("DROP TABLE %s", myIdent(tbl))).
+		AddSQL("0002", "add_email", fmt.Sprintf("ALTER TABLE %s ADD COLUMN email VARCHAR(255)", myIdent(tbl)),
+			fmt.Sprintf("ALTER TABLE %s DROP COLUMN email", myIdent(tbl)))
 
 	if err := m.Up(ctx); err != nil {
 		t.Fatalf("Up: %v", err)
 	}
-	if _, err := db.Exec(ctx, fmt.Sprintf("INSERT INTO `%s` (id, email) VALUES (1, 'a@b.c')", tbl)); err != nil {
+	if _, err := db.Exec(ctx, fmt.Sprintf("INSERT INTO %s (id, email) VALUES (1, 'a@b.c')", myIdent(tbl))); err != nil {
 		t.Fatalf("the migrations did not leave the table they describe: %v", err)
 	}
 
@@ -74,10 +74,10 @@ func TestMySQLMigratorAppliesInOrderAndIsIdempotent(t *testing.T) {
 	if err := m.Down(ctx); err != nil {
 		t.Fatalf("Down: %v", err)
 	}
-	if _, err := db.Exec(ctx, fmt.Sprintf("SELECT email FROM `%s`", tbl)); err == nil {
+	if _, err := db.Exec(ctx, fmt.Sprintf("SELECT email FROM %s", myIdent(tbl))); err == nil {
 		t.Error("Down did not drop the column its migration added")
 	}
-	if _, err := db.Exec(ctx, fmt.Sprintf("SELECT id FROM `%s`", tbl)); err != nil {
+	if _, err := db.Exec(ctx, fmt.Sprintf("SELECT id FROM %s", myIdent(tbl))); err != nil {
 		t.Errorf("Down rolled back more than one migration: %v", err)
 	}
 }
@@ -100,12 +100,12 @@ func TestMySQLMigratorRefusesAfterAnInterruptedMigration(t *testing.T) {
 
 	fail := errors.New("the deploy was killed here")
 	first := mysql.NewMigrator(db).WithTable(table).
-		AddSQL("0001", "create", fmt.Sprintf("CREATE TABLE `%s` (id BIGINT PRIMARY KEY)", tbl), "").
+		AddSQL("0001", "create", fmt.Sprintf("CREATE TABLE %s (id BIGINT PRIMARY KEY)", myIdent(tbl)), "").
 		Add(mysql.Migration{
 			Version: "0002", Name: "add_then_die",
 			Up: func(ctx context.Context, db *mysql.DB) error {
 				if _, err := db.Exec(ctx,
-					fmt.Sprintf("ALTER TABLE `%s` ADD COLUMN nickname VARCHAR(255)", tbl)); err != nil {
+					fmt.Sprintf("ALTER TABLE %s ADD COLUMN nickname VARCHAR(255)", myIdent(tbl))); err != nil {
 					return err
 				}
 				return fail
@@ -117,7 +117,7 @@ func TestMySQLMigratorRefusesAfterAnInterruptedMigration(t *testing.T) {
 	}
 	// The DDL landed anyway. This is the fact the design is built on;
 	// if MySQL ever stops doing it, this assertion is where we find out.
-	if _, err := db.Exec(ctx, fmt.Sprintf("SELECT nickname FROM `%s`", tbl)); err != nil {
+	if _, err := db.Exec(ctx, fmt.Sprintf("SELECT nickname FROM %s", myIdent(tbl))); err != nil {
 		t.Fatalf("MySQL rolled the DDL back after all — the premise of the two-phase record has changed: %v", err)
 	}
 
@@ -159,7 +159,7 @@ func TestMySQLMigratorRefusesAfterAnInterruptedMigration(t *testing.T) {
 	// And the way out works: mark it applied by hand, and the run
 	// continues from there.
 	if _, err := db.Exec(ctx,
-		fmt.Sprintf("UPDATE `%s` SET appliedAt = NOW() WHERE version = ?", table), "0002"); err != nil {
+		fmt.Sprintf("UPDATE %s SET appliedAt = NOW() WHERE version = ?", myIdent(table)), "0002"); err != nil {
 		t.Fatalf("marking it applied: %v", err)
 	}
 	if err := second.Up(ctx); err != nil {
@@ -216,3 +216,7 @@ func TestMySQLMigratorSerialisesTwoRuns(t *testing.T) {
 		t.Fatalf("Up with the lock waived: %v", err)
 	}
 }
+
+// myIdent quotes a MySQL identifier, escaping any backtick in it —
+// what "`%s`" only does for names that happen to contain none.
+func myIdent(name string) string { return mysql.Dialect.QuoteIdent(name) }

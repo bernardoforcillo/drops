@@ -19,7 +19,7 @@ Workers KV, R2 and Queues.
 
 | | |
 |---|---|
-| [Choosing a dialect](dialects.md) | What each of the five backends gives you, and what it does not. Read this before porting a schema. |
+| [Choosing a dialect](dialects.md) | What each of the six backends gives you, and what it does not. Read this before porting a schema. |
 | [Running on Cloudflare](cloudflare.md) | D1, Vectorize, Workers AI, Workers KV, R2, Queues and Hyperdrive — which of them is a database, what each one takes away, and the session that makes read replication safe. |
 | [Vector search](vector-search.md) | One query vocabulary over pgvector, ClickHouse and Qdrant. |
 | [OLTP → OLAP → vector](mirror.md) | Keeping one table mirrored across all three, without three schema declarations. |

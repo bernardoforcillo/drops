@@ -1,6 +1,6 @@
 # Choosing a dialect
 
-drops targets five backends. They are not interchangeable, and the
+drops targets six backends. They are not interchangeable, and the
 honest summary is that PostgreSQL is where the library is deepest.
 
 Cloudflare D1 is not a sixth: it is SQLite, reached over HTTP, so it
@@ -8,21 +8,26 @@ runs the SQLite dialect and appears in the SQLite column of the table
 below. What it takes away is a service limit rather than a dialect
 difference, and [cloudflare.md](cloudflare.md) is the page for it.
 
-| | PostgreSQL | SQLite | MySQL | ClickHouse | Qdrant |
-|---|---|---|---|---|---|
-| Schema, DDL, indexes | ✅ | ✅ | ✅ | ✅ | n/a |
-| Query builders | ✅ | ✅ | ✅ | ✅ | n/a |
-| Entity CRUD | ✅ | ✅ | ✅ | ✅ | n/a |
-| Drift check | ✅ | ✅ | ✅ | ✅ | n/a |
-| Composite keys | ✅ | ✅ | ✅ | n/a | n/a |
-| Relations, eager loading | ✅ | partial | partial | — | — |
-| Keyset pagination | ✅ | ✅ | ✅ | ✅ (via mirror) | ✅ (via vector) |
-| Migrations, diff, snapshot | ✅ | ✅ | ✅ | diff + push² | — |
-| Introspection reads back | most¹ | ✅ | ✅ | most² | — |
-| Outbox, saga, event store | ✅ | ✅ | ✅ | event store | — |
-| Typed driver errors, retry | ✅ | sentinels only | ✅ | — | — |
-| Audit, tenancy, authz, cache | ✅ | ✅ | ✅ | — | — |
-| Vector search | ✅ pgvector | — | — | ✅ built-in | ✅ native |
+| | PostgreSQL | SQLite | MySQL | ClickHouse | DuckDB | Qdrant |
+|---|---|---|---|---|---|---|
+| Schema, DDL, indexes | ✅ | ✅ | ✅ | ✅ | ✅ | n/a |
+| Query builders | ✅ | ✅ | ✅ | ✅ | ✅ | n/a |
+| Entity CRUD | ✅ | ✅ | ✅ | ✅ | ✅ | n/a |
+| Drift check | ✅ | ✅ | ✅ | ✅ | ✅ | n/a |
+| Composite keys | ✅ | ✅ | ✅ | n/a | ✅ | n/a |
+| Relations, eager loading | ✅ | partial | partial | — | — | — |
+| Keyset pagination | ✅ | ✅ | ✅ | ✅ (via mirror) | — | ✅ (via vector) |
+| Migrations, diff, snapshot | ✅ | ✅ | ✅ | diff + push² | diff + push³ | — |
+| Introspection reads back | most¹ | ✅ | ✅ | most² | ✅ | — |
+| Outbox, saga, event store | ✅ | ✅ | ✅ | event store | — | — |
+| Typed driver errors, retry | ✅ | sentinels only | ✅ | — | — | — |
+| Audit, tenancy, authz, cache | ✅ | ✅ | ✅ | — | — | — |
+| Vector search | ✅ pgvector | — | — | ✅ built-in | — | ✅ native |
+
+³ DuckDB has `Introspect`, `BuildSnapshot`, `Diff`, `Push` and
+`CheckDrift`, but no file-based migrations, and its `Diff` returns a
+plan with refusals: DuckDB's `ALTER TABLE` cannot touch a constraint.
+See [DuckDB](#duckdb) below.
 
 ² ClickHouse has `Introspect`, `BuildSnapshot`, `Diff` and `Push` but
 no migration generator, and its `Diff` returns a plan rather than a
@@ -361,6 +366,93 @@ it changes how many rows the table holds.
 background rewrite, or a deletion with no way back. A ClickHouse
 `ALTER` returns before its work is done (`mutations_sync` defaults to
 0), so `system.mutations` is where a migration actually finishes.
+
+## DuckDB
+
+In-process and analytical: one file (or none — `""` is in-memory), no
+server, columnar execution. It reads like PostgreSQL — `$N`
+placeholders, double-quoted identifiers, `RETURNING`, `ON CONFLICT`,
+CTEs and window functions — and `drops/duckdb` renders those the way
+`drops/pg` does, then adds what DuckDB has on top: `QUALIFY`, `GROUP
+BY ALL`, `ILIKE` beside `GLOB` and `SIMILAR TO`, and the analytical
+aggregates (`approx_count_distinct`, `quantile_cont`, `arg_max`,
+`list`).
+
+Connect DuckDB's Go driver through `database/sql` and `drops/stdlib`.
+That driver links DuckDB through cgo; the cost is the application's,
+and drops' root module still has no dependencies.
+
+Differences that matter:
+
+- **No `SERIAL`.** An auto-assigned key is a sequence and a default:
+  `BigInt("id").PrimaryKey().DefaultNextval(seq)`, with `seq` created
+  first — `CreateAll` orders it.
+- **Two types do not survive the obvious Go type.** A `UUID` read into
+  a `string` arrives as sixteen raw bytes and nothing fails, and `JSON`
+  arrives already decoded into a map. `UUID` columns are
+  `duckdb.UUIDString` and `JSON` columns `duckdb.JSONDoc`, whose `Scan`
+  accepts either form. `DECIMAL` reads back as `float64`, which is what
+  the driver converts it to.
+- **`UBIGINT` cannot bind 2⁶³ or more through `database/sql`**, whose
+  default argument conversion refuses a `uint64` with the high bit set.
+- **Constraints are fixed at `CREATE TABLE`.** `ALTER TABLE` cannot add
+  or drop a primary key, `UNIQUE`, `CHECK` or foreign key, and it
+  refuses `SET NOT NULL`, a type change or a dropped column on a table
+  that has an index or that another table's foreign key references.
+  `Diff` drops and re-creates indexes around a change that needs it,
+  and reports the rest as refusals; `Push` runs nothing when there is
+  one. `Push` runs a plan in one transaction — DuckDB's DDL is
+  transactional — and refuses to drop a table or a column without
+  `AllowDrops`.
+- **Constraint names are not kept.** DuckDB names constraints itself,
+  so snapshots key them by what they constrain, and a `CHECK` is
+  compared after normalisation (DuckDB stores it fully parenthesised).
+- **`UPDATE` and `DELETE` without a `WHERE` are refused** with
+  `ErrUnboundedWrite` unless the builder says `All()`.
+- **Files are sources.** `ReadParquet`, `ReadCSV` and `ReadJSON` are
+  `FROM` sources with the paths bound as parameters and the options
+  validated and rendered as literals (DuckDB will not bind them).
+  `Shaped(t)` aliases a file as a declared table so the table's typed
+  columns query it. `CopyTo` writes a table or a query out as Parquet,
+  CSV or JSON, with `PartitionBy` for hive-style directories, and
+  `CopyFrom` loads a file into a table. `INSERT … BY NAME`
+  (`FromQueryByName`) matches a file's columns by name, not position.
+- **Other databases attach.** `Attach` mounts another DuckDB file (or a
+  SQLite or Postgres database, by `AttachType`), optionally read-only;
+  `NewCatalogTable` declares a table that lives in it.
+  `Introspect` and `Push` stay in the current database.
+- **Nested types are typed.** `List`, `Array`, `Map` and `Struct`
+  columns scan into `ListOf[T]`, `MapOf[K, V]` and `StructOf`. The
+  driver binds neither a struct nor a map, and binds a list only if the
+  Go element type matches exactly, so maps and structs are written as
+  literals with their values bound (`MAP {$1: $2}`, `{'f': $1}`).
+  `Diff` compares nested types in the catalogue's spelling, so they do
+  not show up as drift.
+- **Sampling and profiling.** `SampleRows` / `SamplePercent` render
+  `USING SAMPLE`; `Summarize` profiles a table or a query.
+
+- **Global filters and soft delete.** `AddFilter(name, func(t) pred)`
+  puts a predicate on every SELECT, UPDATE and DELETE that names the
+  table — in the WHERE for the FROM table, in the ON for a joined one,
+  rebuilt for an alias. `IgnoreFilters(names...)` steps around some,
+  `Unscoped()` around all. `SoftDelete(t)` adds a managed `deletedAt`
+  and its filter; entities get `SoftDeleteByID` and `Restore`.
+- **Retry on write conflicts.** DuckDB's concurrency control is
+  optimistic: a write to a row another open transaction wrote fails at
+  once. `WithRetry(DefaultRetryPolicy())` makes `InTx` re-run the
+  transaction on that error (and only that one — a duplicate key at
+  commit is not retried).
+- **Keyset pagination.** `NewCursorSpec(KeyDesc(At), KeyAsc(ID))`,
+  `After(spec, cursor)` on a SELECT and `Page(ctx, spec, cursor, n)` on
+  an entity query, with an opaque typed cursor.
+- **Tracing and logging.** `WithTracer` opens a span per statement;
+  `LoggerHook` is drops' dialect-neutral logger.
+
+What it does not have yet: row-level tenancy, audit, the outbox and
+relations. Tenancy is deliberately absent rather than late: it would
+put DuckDB under the tenant policy block the other dialects share, and
+for an embedded engine a database file per tenant (`Attach`) is
+usually the stronger isolation.
 
 ## Qdrant
 

@@ -48,6 +48,8 @@ services:
       MYSQL_USER: drops
       MYSQL_PASSWORD: drops
       MYSQL_DATABASE: drops
+    volumes:
+      - ./mysql-init.sql:/docker-entrypoint-initdb.d/grants.sql:ro
     ports: ["3307:3306"]
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-udrops", "-pdrops"]
@@ -68,6 +70,8 @@ services:
       MARIADB_USER: drops
       MARIADB_PASSWORD: drops
       MARIADB_DATABASE: drops
+    volumes:
+      - ./mysql-init.sql:/docker-entrypoint-initdb.d/grants.sql:ro
     ports: ["3308:3306"]
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]

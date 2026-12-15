@@ -237,25 +237,32 @@ func locateSchema(ctx context.Context, pattern string) (*schemaPackage, error) {
 // the function returns what it should — but it turns the usual mistake
 // into a sentence that says what to write.
 func checkSchemaFunc(dir, importPath string) error {
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, 0)
+	// One file at a time rather than parser.ParseDir, which is
+	// deprecated: nothing here needs files grouped into packages, only
+	// the top-level declarations of the package's non-test sources.
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", dir, err)
 	}
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			for _, decl := range file.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Recv != nil || fn.Name.Name != "Schema" {
-					continue
-				}
-				if fn.Type.Params.NumFields() != 0 {
-					return fmt.Errorf("%s.Schema takes arguments; drops calls it with none — %s", importPath, schemaFuncHint)
-				}
-				return nil
+	fset := token.NewFileSet()
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", dir, err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name.Name != "Schema" {
+				continue
 			}
+			if fn.Type.Params.NumFields() != 0 {
+				return fmt.Errorf("%s.Schema takes arguments; drops calls it with none — %s", importPath, schemaFuncHint)
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("package %s declares no Schema function, so drops has nothing to read — %s", importPath, schemaFuncHint)

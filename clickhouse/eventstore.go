@@ -300,11 +300,16 @@ func scanEventRows(rows interface {
 	for rows.Next() {
 		var (
 			e       Event
+			payload string
 			headers *string
 		)
-		if err := rows.Scan(&e.AggregateType, &e.AggregateID, &e.Version, &e.Type, &e.Payload, &headers, &e.CreatedAt); err != nil {
+		// payload is a String column, and database/sql will not store a
+		// string into a json.RawMessage: read it as text, as LoadSnapshot
+		// does with state.
+		if err := rows.Scan(&e.AggregateType, &e.AggregateID, &e.Version, &e.Type, &payload, &headers, &e.CreatedAt); err != nil {
 			return nil, err
 		}
+		e.Payload = json.RawMessage(payload)
 		e.Offset = e.CreatedAt.UnixNano()
 		if headers != nil && *headers != "" && *headers != "null" {
 			m := map[string]string{}

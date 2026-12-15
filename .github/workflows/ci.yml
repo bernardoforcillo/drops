@@ -142,6 +142,13 @@ jobs:
           --health-interval 2s --health-timeout 3s --health-retries 40
       clickhouse:
         image: clickhouse/clickhouse-server:24.8
+        # As in docker-compose.yml: without these the image restricts the
+        # password-less default user to connections from inside the
+        # container, and every ClickHouse test fails authentication.
+        env:
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: ''
+          CLICKHOUSE_SKIP_USER_SETUP: '1'
         ports: ['8124:8123', '9001:9000']
         options: >-
           --health-cmd "wget --spider -q http://127.0.0.1:8123/ping"
@@ -156,6 +163,24 @@ jobs:
           go-version: '1.24'
           check-latest: true
           cache: true
+      # Service containers take no command line, so what
+      # docker-compose.yml and scripts/local-servers.sh pass at start-up
+      # is applied here instead: logical decoding for the CDC tests
+      # (a restart, since wal_level is read only at start), and the
+      # account privileges the MySQL tests that create users and read
+      # the time-zone tables need.
+      - name: configure servers as docker-compose.yml does
+        run: |
+          pg=${{ job.services.postgres.id }}
+          docker exec "$pg" psql -U drops -d drops \
+            -c "ALTER SYSTEM SET wal_level = logical" \
+            -c "ALTER SYSTEM SET max_replication_slots = 10" \
+            -c "ALTER SYSTEM SET max_wal_senders = 10"
+          docker restart "$pg"
+          for i in $(seq 60); do docker exec "$pg" pg_isready -U drops -d drops && break; sleep 1; done
+          docker exec "$pg" psql -U drops -d drops -tAc "SHOW wal_level" | grep -qx logical
+          docker exec ${{ job.services.mysql.id }} mysql -uroot -proot \
+            -e "GRANT ALL ON *.* TO 'drops'@'%' WITH GRANT OPTION"
       - name: test
         working-directory: integration
         env:
@@ -291,14 +316,14 @@ jobs:
           go-version: '1.24'
           check-latest: true
           cache: true
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v8
         with:
           version: latest
       # cmd/drops used to be linted as part of the root module. It is
       # its own module now, so ./... no longer reaches it and it needs
       # naming — the linter's coverage should not have quietly shrunk
       # when the directory moved out.
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v8
         with:
           version: latest
           working-directory: cmd/drops
@@ -307,14 +332,14 @@ jobs:
       # accumulated in its harness because no job was looking. staticcheck
       # and govulncheck below already scan all three; this is the linter
       # catching up with them.
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v8
         with:
           version: latest
           working-directory: integration
       # The fourth module, named for the same reason the third was: a
       # linter's coverage should not depend on which directories
       # somebody remembered.
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v8
         with:
           version: latest
           working-directory: pgxdriver
@@ -327,11 +352,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          # The reported findings are all Go standard-library advisories
-          # patched in the 1.25.x series; scan with the current toolchain
-          # so a stale build target doesn't flag already-fixed stdlib CVEs.
-          # (The test matrix still covers 1.22–1.24 for compatibility.)
-          go-version: '1.25'
+          # The findings are Go standard-library advisories, and the
+          # current ones are fixed only in the 1.26.x series (1.25.14 is
+          # still affected), so scan with the newest toolchain rather than
+          # flag CVEs a user on a supported Go no longer has. The test
+          # matrix still covers 1.22–1.24 for compatibility.
+          go-version: '1.26'
           check-latest: true
           cache: true
       - run: go install golang.org/x/vuln/cmd/govulncheck@latest

@@ -1083,7 +1083,10 @@ func TestCHRejectsAStatementOverTheQuerySize(t *testing.T) {
 	// Comfortably over max_query_size, sent as ONE literal so the
 	// failure is the size of the statement and nothing else.
 	huge := "SELECT length('" + strings.Repeat("x", 300*1024) + "')"
-	_, err := db.Exec(ctx, huge)
+	// Through the driver, not db.Exec: db.Exec runs the guard this test
+	// exists to justify, which refuses the statement before the server
+	// can say anything about it.
+	_, err := db.Driver().Exec(ctx, huge)
 	if err == nil {
 		t.Fatal("ClickHouse accepted a 300 KiB statement: max_query_size is not what drops assumes it is")
 	}

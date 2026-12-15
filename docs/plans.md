@@ -114,7 +114,7 @@ PostgreSQL has no hint syntax. The
 adds one, reading directives from a block comment at the *front* of
 the statement. drops already builds a comment per statement for
 [query tags](../querytag.go) — but that one goes at the end, because
-MySQL executes a leading `/*+` and five dialects share the plumbing.
+MySQL executes a leading `/*+` and six dialects share the plumbing.
 So hints are a second, PostgreSQL-only path with the opposite
 placement:
 

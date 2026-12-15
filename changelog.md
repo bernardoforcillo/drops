@@ -8,7 +8,66 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
+- **`drops/duckdb`: DuckDB as a sixth dialect.** Typed tables and
+  columns over DuckDB's types, sequences and enum types, SELECT /
+  INSERT / UPDATE / DELETE builders with `RETURNING`, `ON CONFLICT`,
+  `INSERT OR IGNORE | REPLACE`, CTEs, set operations, window
+  functions, `QUALIFY` and `GROUP BY ALL`, the analytical aggregates,
+  `Entity[T]` CRUD with the same startup drift checks as the other
+  dialects, and `Introspect` / `BuildSnapshot` / `Diff` /
+  `CheckDrift` / `Push` over DuckDB's catalogue functions.
+
+  Most of the work is in what DuckDB will not do. Its `ALTER TABLE`
+  cannot add or drop a constraint, and it refuses `SET NOT NULL`, a
+  type change or a dropped column on a table with an index or one
+  another table's foreign key references. `Diff` drops and re-creates
+  indexes around a change that needs it and reports everything else
+  as a named refusal; `Push` runs nothing when there is one, runs the
+  rest in a single transaction, and will not drop a table or column
+  without `AllowDrops`.
+
+  Two column types use a small type of the package rather than the
+  obvious Go one, because the obvious one silently corrupts or fails:
+  DuckDB's driver hands a UUID over as sixteen raw bytes, which a
+  `string` field accepts as garbage, and decodes JSON before handing
+  it over (`UUIDString`, `JSONDoc`). Tenancy, filters, audit and the
+  outbox are not part of this first cut. The integration suite runs
+  against a real in-memory DuckDB with no server.
+
+  Files and other databases are part of the query language, not an
+  import step. `ReadParquet` / `ReadCSV` / `ReadJSON` are `FROM`
+  sources (with `Shaped(t)` to query a file through a declared table's
+  typed columns); `CopyTo` / `CopyFrom` write and load Parquet, CSV
+  and JSON, partitioned by column if asked; `INSERT … BY NAME`,
+  `USING SAMPLE` and `SUMMARIZE` have builders; `Attach` mounts
+  another database and `NewCatalogTable` declares tables in it.
+  `List`, `Array`, `Map` and `Struct` columns are typed
+  (`ListOf[T]`, `MapOf[K, V]`, `StructOf`), written as literals where
+  the driver cannot bind them, and compared in the catalogue's
+  spelling so a pushed schema stays in sync.
+- **`drops/duckdb` production patterns.** Global filters
+  (`AddFilter`, built per table instance so an alias is filtered under
+  its own name; in the ON of a joined table so a LEFT JOIN keeps its
+  left rows), `SoftDelete` with entity `SoftDeleteByID` / `Restore`,
+  `IgnoreFilters` and `Unscoped`. `WithRetry` re-runs an `InTx` on
+  DuckDB's write-write conflict — the error its optimistic concurrency
+  raises at once instead of waiting — and on nothing else; a nested
+  `InTx` runs inside the outer transaction and leaves retrying to it.
+  Keyset pagination (`CursorSpec`, `After`, entity `Page`) with an
+  opaque typed cursor, `WithTracer`, and `LoggerHook`.
+- **`drops/mirror` into DuckDB.** `DeriveDuckDB` builds the DuckDB
+  table that mirrors a Postgres one and `NewDuckDBSink` keeps it in
+  step. Where the ClickHouse sink appends and lets the engine merge,
+  this one upserts behind a version guard (`ON CONFLICT … DO UPDATE …
+  WHERE EXCLUDED._drops_version > _drops_version`), so the mirror holds
+  one row per key, reads need no `FINAL`, and the sink is a
+  `VersionAwareSink` a fill-mode reseed can write through. Deletes
+  leave a tombstone with the data cleared. Values are cast to the
+  column's type in SQL, so what the outbox's JSON makes of a row
+  (float64 numbers, string timestamps, base64 bytes) lands typed.
 - **Running drops on Cloudflare: seven products, seven different
   relationships to this library.** Only one of them is a database
   drops speaks to, and getting that straight is the first thing the
@@ -1244,6 +1303,24 @@ once a 1.0 is cut.
   transaction carrying the bump is the one that commits.
 
 ### Fixed
+- **The ClickHouse event store could not read back an event**
+  (`drops/clickhouse`). `Load` scanned the `payload` `String` column
+  straight into `Event.Payload`, a `json.RawMessage`, and
+  `database/sql` refuses to store a string there ("unsupported Scan"),
+  so every `Load` against a real server failed. It now reads the text
+  and converts it, as `LoadSnapshot` already did for `state`.
+- **`golang.org/x/text` raised to v0.41.0** in `cmd/drops`,
+  `pgxdriver` and `integration`. pgx pulled in v0.29.0, which
+  govulncheck reports for GO-2026-6629 and GO-2026-5970 on the path
+  through `stdlib.OpenDB`; the root module has no dependencies and is
+  unaffected.
+- **`Timestamps` and `Audit` declared columns MySQL rejects**
+  (`drops/mysql`) — both put `DEFAULT CURRENT_TIMESTAMP` on a
+  `DATETIME(6)` column, and MySQL requires a default's fractional
+  precision to match the column's, so the `CREATE TABLE` failed with
+  error 1067 ("Invalid default value for 'createdAt'"). The default is
+  now `CURRENT_TIMESTAMP(6)`, as the package's own examples already
+  wrote it.
 - **Two entity reads returned a value the compiler was free to have
   copied before it was filled in.** `EntityQuery.allCached` and
   `oneCached`, on the uncached path, were written `return rs, scan(&rs)`

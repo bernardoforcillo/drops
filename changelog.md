@@ -1301,6 +1301,13 @@ once a 1.0 is cut.
   transaction carrying the bump is the one that commits.
 
 ### Fixed
+- **`Timestamps` and `Audit` declared columns MySQL rejects**
+  (`drops/mysql`) — both put `DEFAULT CURRENT_TIMESTAMP` on a
+  `DATETIME(6)` column, and MySQL requires a default's fractional
+  precision to match the column's, so the `CREATE TABLE` failed with
+  error 1067 ("Invalid default value for 'createdAt'"). The default is
+  now `CURRENT_TIMESTAMP(6)`, as the package's own examples already
+  wrote it.
 - **Two entity reads returned a value the compiler was free to have
   copied before it was filled in.** `EntityQuery.allCached` and
   `oneCached`, on the uncached path, were written `return rs, scan(&rs)`

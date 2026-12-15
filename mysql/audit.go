@@ -47,7 +47,7 @@ func NewAuditTable(name string) *Table {
 	Add(t, JSON("pk"))
 	Add(t, JSON("payload"))
 	Add(t, Text("actor"))
-	Add(t, Timestamp("createdAt", false).NotNull().Default("CURRENT_TIMESTAMP"))
+	Add(t, Timestamp("createdAt", false).NotNull().Default("CURRENT_TIMESTAMP(6)"))
 	return t
 }
 

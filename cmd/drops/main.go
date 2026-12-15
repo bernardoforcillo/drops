@@ -9,7 +9,7 @@ import (
 	"os/signal"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 
 // Exit codes. A CLI is scripted against, so they are part of its
 // interface: 0 success, 1 failure, 2 the command line was wrong, 3 the

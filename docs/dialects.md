@@ -409,10 +409,30 @@ Differences that matter:
   compared after normalisation (DuckDB stores it fully parenthesised).
 - **`UPDATE` and `DELETE` without a `WHERE` are refused** with
   `ErrUnboundedWrite` unless the builder says `All()`.
+- **Files are sources.** `ReadParquet`, `ReadCSV` and `ReadJSON` are
+  `FROM` sources with the paths bound as parameters and the options
+  validated and rendered as literals (DuckDB will not bind them).
+  `Shaped(t)` aliases a file as a declared table so the table's typed
+  columns query it. `CopyTo` writes a table or a query out as Parquet,
+  CSV or JSON, with `PartitionBy` for hive-style directories, and
+  `CopyFrom` loads a file into a table. `INSERT … BY NAME`
+  (`FromQueryByName`) matches a file's columns by name, not position.
+- **Other databases attach.** `Attach` mounts another DuckDB file (or a
+  SQLite or Postgres database, by `AttachType`), optionally read-only;
+  `NewCatalogTable` declares a table that lives in it.
+  `Introspect` and `Push` stay in the current database.
+- **Nested types are typed.** `List`, `Array`, `Map` and `Struct`
+  columns scan into `ListOf[T]`, `MapOf[K, V]` and `StructOf`. The
+  driver binds neither a struct nor a map, and binds a list only if the
+  Go element type matches exactly, so maps and structs are written as
+  literals with their values bound (`MAP {$1: $2}`, `{'f': $1}`).
+  `Diff` compares nested types in the catalogue's spelling, so they do
+  not show up as drift.
+- **Sampling and profiling.** `SampleRows` / `SamplePercent` render
+  `USING SAMPLE`; `Summarize` profiles a table or a query.
 
 What it does not have yet: tenancy, filters, audit, the outbox and the
-other production patterns, relations, keyset pagination, and reading
-Parquet and CSV files through the builders.
+other production patterns, relations, and keyset pagination.
 
 ## Qdrant
 

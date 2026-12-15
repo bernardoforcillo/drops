@@ -394,15 +394,26 @@ func normaliseType(t string) string {
 	if labels, ok := parseEnumType(t); ok {
 		return formatEnumType(labels)
 	}
-	if strings.HasPrefix(t, `"`) && strings.HasSuffix(t, `"`) && len(t) >= 2 {
-		return strings.ReplaceAll(t[1:len(t)-1], `""`, `"`)
+	if strings.HasPrefix(t, `"`) && strings.HasSuffix(t, `"`) && len(t) >= 2 && !strings.Contains(t[1:len(t)-1], `"`) {
+		return t[1 : len(t)-1]
+	}
+	// Array suffixes — [], [3] — come off first, so the element type
+	// below them is normalised on its own.
+	suffix := ""
+	for strings.HasSuffix(t, "]") {
+		i := strings.LastIndexByte(t, '[')
+		if i < 0 || i < strings.LastIndexByte(t, ')') {
+			break
+		}
+		suffix = strings.ReplaceAll(t[i:], " ", "") + suffix
+		t = strings.TrimSpace(t[:i])
+	}
+	if i := strings.IndexByte(t, '('); i > 0 && strings.HasSuffix(t, ")") {
+		if b := strings.ToUpper(strings.TrimSpace(t[:i])); b == "STRUCT" || b == "MAP" {
+			return normaliseNested(b, t[i+1:len(t)-1]) + suffix
+		}
 	}
 	u := strings.ToUpper(t)
-	suffix := ""
-	for strings.HasSuffix(u, "[]") {
-		suffix += "[]"
-		u = strings.TrimSpace(strings.TrimSuffix(u, "[]"))
-	}
 	base, args := u, ""
 	if i := strings.IndexByte(u, '('); i >= 0 && strings.HasSuffix(u, ")") {
 		base, args = strings.TrimSpace(u[:i]), strings.ReplaceAll(u[i:], " ", "")
@@ -421,6 +432,51 @@ func normaliseType(t string) string {
 		}
 	}
 	return base + args + suffix
+}
+
+// normaliseNested canonicalises the inside of a STRUCT or a MAP — the
+// field and element types — so an alias nested in one compares equal
+// to the catalogue's name for it: STRUCT(a INT, b TEXT[]) and
+// STRUCT(a INTEGER, b VARCHAR[]) meet. A STRUCT field name is kept as
+// written, unquoted: DuckDB quotes one only when it has to, and drops
+// always quotes, so the quotes are the one difference to drop.
+func normaliseNested(base, inner string) string {
+	parts := splitTopLevel(inner)
+	for i, p := range parts {
+		p = strings.TrimSpace(p)
+		if base == "STRUCT" {
+			name, rest := splitFieldName(p)
+			p = name + " " + normaliseType(rest)
+		} else {
+			p = normaliseType(p)
+		}
+		parts[i] = p
+	}
+	return base + "(" + strings.Join(parts, ",") + ")"
+}
+
+// splitFieldName splits a STRUCT field declaration into its (unquoted)
+// name and its type.
+func splitFieldName(p string) (name, typ string) {
+	if strings.HasPrefix(p, `"`) {
+		var sb strings.Builder
+		for i := 1; i < len(p); i++ {
+			if p[i] == '"' {
+				if i+1 < len(p) && p[i+1] == '"' {
+					sb.WriteByte('"')
+					i++
+					continue
+				}
+				return sb.String(), strings.TrimSpace(p[i+1:])
+			}
+			sb.WriteByte(p[i])
+		}
+		return sb.String(), ""
+	}
+	if j := strings.IndexByte(p, ' '); j > 0 {
+		return p[:j], strings.TrimSpace(p[j+1:])
+	}
+	return p, ""
 }
 
 // normaliseExpr canonicalises a default or CHECK expression enough

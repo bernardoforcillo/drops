@@ -34,6 +34,18 @@ once a 1.0 is cut.
   it over (`UUIDString`, `JSONDoc`). Tenancy, filters, audit and the
   outbox are not part of this first cut. The integration suite runs
   against a real in-memory DuckDB with no server.
+
+  Files and other databases are part of the query language, not an
+  import step. `ReadParquet` / `ReadCSV` / `ReadJSON` are `FROM`
+  sources (with `Shaped(t)` to query a file through a declared table's
+  typed columns); `CopyTo` / `CopyFrom` write and load Parquet, CSV
+  and JSON, partitioned by column if asked; `INSERT … BY NAME`,
+  `USING SAMPLE` and `SUMMARIZE` have builders; `Attach` mounts
+  another database and `NewCatalogTable` declares tables in it.
+  `List`, `Array`, `Map` and `Struct` columns are typed
+  (`ListOf[T]`, `MapOf[K, V]`, `StructOf`), written as literals where
+  the driver cannot bind them, and compared in the catalogue's
+  spelling so a pushed schema stays in sync.
 - **Running drops on Cloudflare: seven products, seven different
   relationships to this library.** Only one of them is a database
   drops speaks to, and getting that straight is the first thing the

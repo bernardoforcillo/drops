@@ -12,8 +12,9 @@ type InsertBuilder struct {
 	db        *DB
 	table     *Table
 	rows      [][]ColumnValue
-	query     *SelectBuilder
+	query     drops.Expression
 	queryCols []*Column
+	byName    bool
 	or        string
 	conflict  *conflictClause
 	returning []drops.Expression
@@ -41,6 +42,22 @@ func (i *InsertBuilder) Values(vals ...ColumnValue) *InsertBuilder {
 func (i *InsertBuilder) FromSelect(q *SelectBuilder, cols ...ColRef) *InsertBuilder {
 	i.query = q
 	i.queryCols = i.table.own("FromSelect", cols)
+	return i
+}
+
+// FromQueryByName inserts the rows of q matching its result columns to
+// the table's by name — INSERT INTO t BY NAME SELECT ... — so a file
+// whose columns come in another order, or are a subset, loads without
+// a column list:
+//
+//	db.Insert(Events).FromQueryByName(duckdb.Select().FromExpr(duckdb.ReadParquet(path)))
+//
+// A column the query does not produce gets its DEFAULT; one the table
+// does not have is an error from DuckDB.
+func (i *InsertBuilder) FromQueryByName(q *SelectBuilder) *InsertBuilder {
+	i.query = q
+	i.queryCols = nil
+	i.byName = true
 	return i
 }
 
@@ -165,6 +182,9 @@ func (i *InsertBuilder) WriteSQL(b *drops.Builder) {
 	b.WriteString(" INTO ")
 	i.table.writeName(b)
 	switch {
+	case i.query != nil && i.byName:
+		b.WriteString(" BY NAME ")
+		i.query.WriteSQL(b)
 	case i.query != nil:
 		writeBareCols(b, i.queryCols)
 		b.WriteByte(' ')

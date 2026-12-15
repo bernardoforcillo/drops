@@ -11,6 +11,7 @@ import (
 // columns, plus the table-level constraints the column handles cannot
 // express on their own.
 type Table struct {
+	catalog string
 	schema  string
 	name    string
 	alias   string
@@ -57,6 +58,27 @@ func NewSchemaTable(schema, name string) *Table {
 	t.schema = schema
 	return t
 }
+
+// NewCatalogTable declares a table in another database — one attached
+// with Attach — rendered "catalog"."schema"."name". schema "" means
+// main.
+//
+// Such a table is for querying and writing. Introspect, CheckDrift and
+// Push read the current database only, so a schema registering one
+// compares it against nothing.
+func NewCatalogTable(catalog, schema, name string) *Table {
+	mustIdent("catalog", catalog)
+	if schema == "" {
+		schema = DefaultSchema
+	}
+	t := NewSchemaTable(schema, name)
+	t.catalog = catalog
+	return t
+}
+
+// Catalog returns the database the table lives in, or "" for the
+// current one.
+func (t *Table) Catalog() string { return t.catalog }
 
 // Add attaches c to t and returns it, so a column can be declared and
 // kept in one expression:
@@ -219,6 +241,10 @@ func (t *Table) primaryKeyColumns() []*Column {
 
 // writeName writes the (schema-qualified) table name.
 func (t *Table) writeName(b *drops.Builder) {
+	if t.catalog != "" {
+		b.WriteQualified(t.catalog, t.schema, t.name)
+		return
+	}
 	if t.schema != "" {
 		b.WriteQualified(t.schema, t.name)
 		return
@@ -251,6 +277,9 @@ func (t *Table) describe() string {
 	s := "table " + t.name
 	if t.schema != "" {
 		s = "table " + t.schema + "." + t.name
+	}
+	if t.catalog != "" {
+		s = "table " + t.catalog + "." + t.schema + "." + t.name
 	}
 	if t.alias != "" {
 		s += " (as " + t.alias + ")"

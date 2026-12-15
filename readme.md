@@ -108,6 +108,9 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   `quantile_cont`, `arg_max`), upserts with `RETURNING`, entities, and
   introspection with a drift check and a transactional `Push` that
   knows what DuckDB's `ALTER TABLE` cannot do and refuses it by name.
+  Parquet, CSV and JSON files are `FROM` sources and `COPY` targets,
+  other databases `ATTACH`, and `LIST` / `MAP` / `STRUCT` columns are
+  typed.
 
 Beyond the dialects, `drops/pg` carries the production concerns a
 service ends up writing by hand — each with a page in

@@ -2,6 +2,7 @@ package duckdb
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/bernardoforcillo/drops"
 )
@@ -22,6 +23,7 @@ type SelectBuilder struct {
 	orderBy  []drops.Expression
 	limit    *int64
 	offset   *int64
+	sample   string
 	setOps   []setOp
 }
 
@@ -152,6 +154,26 @@ func (s *SelectBuilder) Limit(n int64) *SelectBuilder { s.limit = &n; return s }
 // Offset sets OFFSET.
 func (s *SelectBuilder) Offset(n int64) *SelectBuilder { s.offset = &n; return s }
 
+// SampleRows renders USING SAMPLE n ROWS: a uniform sample of n rows
+// (reservoir sampling), taken after the WHERE clause.
+func (s *SelectBuilder) SampleRows(n int64) *SelectBuilder {
+	if n < 0 {
+		panic("drops/duckdb: SampleRows needs a non-negative count")
+	}
+	s.sample = strconv.FormatInt(n, 10) + " ROWS"
+	return s
+}
+
+// SamplePercent renders USING SAMPLE pct PERCENT (bernoulli): each row
+// kept with probability pct/100 — fast, and approximately sized.
+func (s *SelectBuilder) SamplePercent(pct float64) *SelectBuilder {
+	if pct < 0 || pct > 100 {
+		panic("drops/duckdb: SamplePercent needs a percentage between 0 and 100")
+	}
+	s.sample = strconv.FormatFloat(pct, 'g', -1, 64) + " PERCENT (bernoulli)"
+	return s
+}
+
 // Union, UnionAll, Except and Intersect combine this query with
 // another. ORDER BY, LIMIT and OFFSET set on the receiver apply to the
 // combined result.
@@ -236,6 +258,10 @@ func (s *SelectBuilder) writeCore(b *drops.Builder) {
 	if len(s.qualify) > 0 {
 		b.WriteString(" QUALIFY ")
 		And(s.qualify...).WriteSQL(b)
+	}
+	if s.sample != "" {
+		b.WriteString(" USING SAMPLE ")
+		b.WriteString(s.sample)
 	}
 }
 

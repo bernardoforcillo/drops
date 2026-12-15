@@ -55,6 +55,20 @@
 // transaction, and refuses to drop tables or columns unless told to
 // with [AllowDrops].
 //
+// # Files, other databases and nested types
+//
+// A file is a FROM source, and a declared table can describe it:
+//
+//	src := duckdb.ReadParquet("events/*.parquet").Shaped(Events)
+//	db.Select(Kind, duckdb.CountAll()).FromExpr(src).GroupBy(Kind)
+//
+// CopyTo writes a table or a query out (Parquet, CSV or JSON, with
+// PartitionBy for hive-style directories) and CopyFrom loads a file.
+// Attach mounts another database; NewCatalogTable declares a table in
+// it. List, Array, Map and Struct columns scan into ListOf, MapOf and
+// StructOf. The driver cannot bind a map or a struct, so those are
+// written as literals with each value bound.
+//
 // # What is not here
 //
 // Tenancy, default filters, audit, the outbox and the other production

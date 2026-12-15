@@ -299,8 +299,14 @@ type columnValue struct {
 	val any
 }
 
-func (v columnValue) column() *Column             { return v.col }
-func (v columnValue) writeValue(b *drops.Builder) { b.AddArg(v.val) }
+func (v columnValue) column() *Column { return v.col }
+func (v columnValue) writeValue(b *drops.Builder) {
+	if x, ok := v.val.(valueExpr); ok {
+		x.valueExpr(v.col).WriteSQL(b)
+		return
+	}
+	b.AddArg(v.val)
+}
 
 type exprValue struct {
 	col  *Column

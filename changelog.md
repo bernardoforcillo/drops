@@ -1303,6 +1303,11 @@ once a 1.0 is cut.
   transaction carrying the bump is the one that commits.
 
 ### Fixed
+- **`golang.org/x/text` raised to v0.41.0** in `cmd/drops`,
+  `pgxdriver` and `integration`. pgx pulled in v0.29.0, which
+  govulncheck reports for GO-2026-6629 and GO-2026-5970 on the path
+  through `stdlib.OpenDB`; the root module has no dependencies and is
+  unaffected.
 - **`Timestamps` and `Audit` declared columns MySQL rejects**
   (`drops/mysql`) — both put `DEFAULT CURRENT_TIMESTAMP` on a
   `DATETIME(6)` column, and MySQL requires a default's fractional

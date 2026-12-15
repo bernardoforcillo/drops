@@ -50,8 +50,9 @@ links pgx, and nothing a user imports can reach it. `pgxdriver` is a
 fourth: it is the one adapter that *has* to link pgx, so it carries the
 dependency itself and a build that does not import it never sees pgx.
 
-SQLite's driver is pure Go, so a third of the suite runs with nothing
-installed:
+SQLite's driver is pure Go and DuckDB is embedded, so both halves run
+with nothing installed but a C toolchain — DuckDB's driver links the
+engine through cgo:
 
 ```sh
 go test -C integration ./...

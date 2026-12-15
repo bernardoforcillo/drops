@@ -1,7 +1,7 @@
 # drops
 
 A Drizzle-inspired SQL toolkit for Go, with no dependencies, across
-five engines — and one table declared once for all of them.
+six engines — and one table declared once for all of them.
 
 The usual shape of a 2026 backend is Postgres for state, ClickHouse for
 analytics, and a vector store for retrieval. That is normally three
@@ -25,7 +25,7 @@ asserts it.
 
 ## Status
 
-Pre-1.0, and the API can still move. Five dialects ship today:
+Pre-1.0, and the API can still move. Six dialects ship today:
 
 - **`drops/pg`** — PostgreSQL. Full surface: SELECT (joins, grouping,
   CTEs, set ops, window functions, subqueries), INSERT (`RETURNING`,
@@ -99,6 +99,15 @@ Pre-1.0, and the API can still move. Five dialects ship today:
   `FINAL`, `SAMPLE`, `ASOF JOIN`, `SETTINGS`), batch INSERT, and
   the analytics-aggregate library (`uniq`, `uniqExact`, `quantile`,
   `argMax`, `groupArray`, `quantileTiming`, …).
+
+- **`drops/duckdb`** — DuckDB, in-process and analytical. Typed
+  tables over DuckDB's own types (`HugeInt`, the unsigned integers,
+  `Decimal`, `TimestampTZ`, `UUID`, `JSON`, `Enum`), sequences for
+  auto-assigned keys, SELECT with `QUALIFY`, `GROUP BY ALL`, window
+  functions and the analytical aggregates (`approx_count_distinct`,
+  `quantile_cont`, `arg_max`), upserts with `RETURNING`, entities, and
+  introspection with a drift check and a transactional `Push` that
+  knows what DuckDB's `ALTER TABLE` cannot do and refuses it by name.
 
 Beyond the dialects, `drops/pg` carries the production concerns a
 service ends up writing by hand — each with a page in

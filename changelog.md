@@ -9,6 +9,31 @@ once a 1.0 is cut.
 ## [Unreleased]
 
 ### Added
+- **`drops/duckdb`: DuckDB as a sixth dialect.** Typed tables and
+  columns over DuckDB's types, sequences and enum types, SELECT /
+  INSERT / UPDATE / DELETE builders with `RETURNING`, `ON CONFLICT`,
+  `INSERT OR IGNORE | REPLACE`, CTEs, set operations, window
+  functions, `QUALIFY` and `GROUP BY ALL`, the analytical aggregates,
+  `Entity[T]` CRUD with the same startup drift checks as the other
+  dialects, and `Introspect` / `BuildSnapshot` / `Diff` /
+  `CheckDrift` / `Push` over DuckDB's catalogue functions.
+
+  Most of the work is in what DuckDB will not do. Its `ALTER TABLE`
+  cannot add or drop a constraint, and it refuses `SET NOT NULL`, a
+  type change or a dropped column on a table with an index or one
+  another table's foreign key references. `Diff` drops and re-creates
+  indexes around a change that needs it and reports everything else
+  as a named refusal; `Push` runs nothing when there is one, runs the
+  rest in a single transaction, and will not drop a table or column
+  without `AllowDrops`.
+
+  Two column types use a small type of the package rather than the
+  obvious Go one, because the obvious one silently corrupts or fails:
+  DuckDB's driver hands a UUID over as sixteen raw bytes, which a
+  `string` field accepts as garbage, and decodes JSON before handing
+  it over (`UUIDString`, `JSONDoc`). Tenancy, filters, audit and the
+  outbox are not part of this first cut. The integration suite runs
+  against a real in-memory DuckDB with no server.
 - **Running drops on Cloudflare: seven products, seven different
   relationships to this library.** Only one of them is a database
   drops speaks to, and getting that straight is the first thing the

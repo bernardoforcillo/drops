@@ -25,10 +25,8 @@ module github.com/bernardoforcillo/drops/cmd/drops
 
 go 1.25.0
 
-replace github.com/bernardoforcillo/drops => ../../
-
 require (
-	github.com/bernardoforcillo/drops v0.6.0
+	github.com/bernardoforcillo/drops v0.7.0
 	github.com/jackc/pgx/v5 v5.10.0
 	golang.org/x/tools v0.49.0
 )

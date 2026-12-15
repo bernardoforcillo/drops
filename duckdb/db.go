@@ -34,8 +34,11 @@ var (
 // builder with the DuckDB dialect and reports each statement to its
 // hook.
 type DB struct {
-	drv  drops.Driver
-	hook drops.Hook
+	drv    drops.Driver
+	hook   drops.Hook
+	retry  *RetryPolicy
+	tracer Tracer
+	inTx   bool
 }
 
 // New wraps drv. drops imports no driver: connect DuckDB's Go driver
@@ -69,6 +72,7 @@ func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
 	}
 	cp := *db
 	cp.drv = tx
+	cp.inTx = true
 	return &cp, tx, nil
 }
 
@@ -76,10 +80,38 @@ func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
 // rolling back when it returns an error or panics.
 //
 // DuckDB's concurrency control is optimistic: two transactions that
-// write the same row conflict, and the second to commit fails rather
-// than waiting. InTx does not retry — whether the work is safe to run
-// twice is the caller's to say.
-func (db *DB) InTx(ctx context.Context, fn func(*DB) error) (err error) {
+// write the same row conflict, and the second write fails at once
+// rather than waiting. Without a RetryPolicy (see WithRetry) InTx runs
+// fn once and returns that error; with one, it runs fn again in a new
+// transaction while the error is retryable. A DB that is already in a
+// transaction — the one fn receives — runs a nested InTx's fn inline,
+// in the enclosing transaction, with no retry of its own: only the
+// outermost InTx can start the work again.
+func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
+	if db.inTx {
+		return fn(db)
+	}
+	if db.retry == nil {
+		return db.inTxOnce(ctx, fn)
+	}
+	p := *db.retry
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = db.inTxOnce(ctx, fn)
+		if err == nil || attempt >= p.attempts() || !p.retryable(err) {
+			return err
+		}
+		var wait time.Duration
+		if p.Backoff != nil {
+			wait = p.Backoff(attempt)
+		}
+		if serr := sleepCtx(ctx, wait); serr != nil {
+			return err
+		}
+	}
+}
+
+func (db *DB) inTxOnce(ctx context.Context, fn func(*DB) error) (err error) {
 	inner, tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -120,18 +152,28 @@ func (db *DB) Delete(t *Table) *DeleteBuilder { return &DeleteBuilder{db: db, ta
 // trailing comment before the statement is sent or reported.
 func (db *DB) Exec(ctx context.Context, sql string, args ...any) (drops.Result, error) {
 	sql = drops.TagStatement(ctx, sql)
+	ctx, sp := db.span(ctx, "exec", sql, args)
+	defer sp.End()
 	start := time.Now()
 	res, err := db.drv.Exec(ctx, sql, args...)
 	drops.CallHook(db.hook, ctx, drops.QueryEvent{Kind: "exec", SQL: sql, Args: args, Duration: time.Since(start), Err: err})
+	if err != nil {
+		sp.RecordError(err)
+	}
 	return res, err
 }
 
 // Query runs a raw query.
 func (db *DB) Query(ctx context.Context, sql string, args ...any) (drops.Rows, error) {
 	sql = drops.TagStatement(ctx, sql)
+	ctx, sp := db.span(ctx, "query", sql, args)
+	defer sp.End()
 	start := time.Now()
 	rows, err := db.drv.Query(ctx, sql, args...)
 	drops.CallHook(db.hook, ctx, drops.QueryEvent{Kind: "query", SQL: sql, Args: args, Duration: time.Since(start), Err: err})
+	if err != nil {
+		sp.RecordError(err)
+	}
 	return rows, err
 }
 

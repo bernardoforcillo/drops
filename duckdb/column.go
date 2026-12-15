@@ -33,6 +33,10 @@ type Column struct {
 	// origin is the column this one is an alias copy of, and nil for a
 	// declared column. See key.
 	origin *Column
+
+	// managed marks a column drops maintains itself (SoftDelete's
+	// deletedAt): an entity need not bind a field to it.
+	managed bool
 }
 
 // key returns the declared column an alias copy stands for, so a
@@ -161,6 +165,14 @@ func (c *Col[T]) NotNull() *Col[T] { c.Column.notNull, c.Column.nullStated = tru
 // entity's nullability check reads as a decision rather than an
 // oversight.
 func (c *Col[T]) Nullable() *Col[T] { c.Column.notNull, c.Column.nullStated = false, true; return c }
+
+// Managed marks the column as maintained by drops rather than by the
+// application — SoftDelete's deletedAt — so NewEntity does not require
+// a field for it. A field that does bind to it still reads it.
+func (c *Col[T]) Managed() *Col[T] { c.Column.managed = true; return c }
+
+// IsManaged reports whether the column is Managed.
+func (c *Column) IsManaged() bool { return c.managed }
 
 // PrimaryKey marks the column as the table's (single-column) primary
 // key. It implies NOT NULL. For a composite key use Table.PrimaryKey.

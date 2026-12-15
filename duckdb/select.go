@@ -25,6 +25,8 @@ type SelectBuilder struct {
 	offset   *int64
 	sample   string
 	setOps   []setOp
+	scope    filterScope
+	err      error
 }
 
 type joinClause struct {
@@ -233,19 +235,28 @@ func (s *SelectBuilder) writeCore(b *drops.Builder) {
 		b.WriteString(" FROM ")
 		s.from.WriteSQL(b)
 	}
+	wheres := s.scope.scopedWheres(s.wheres, s.from)
 	for _, j := range s.joins {
 		b.WriteByte(' ')
 		b.WriteString(j.kind)
 		b.WriteByte(' ')
 		j.from.WriteSQL(b)
-		if j.on != nil {
+		filters := s.scope.predicatesFor(j.from)
+		switch {
+		case j.on == nil:
+			// A CROSS JOIN has no ON to carry them.
+			wheres = append(filters, wheres...)
+		case len(filters) > 0:
+			b.WriteString(" ON ")
+			And(append([]drops.Expression{j.on}, filters...)...).WriteSQL(b)
+		default:
 			b.WriteString(" ON ")
 			j.on.WriteSQL(b)
 		}
 	}
-	if len(s.wheres) > 0 {
+	if len(wheres) > 0 {
 		b.WriteString(" WHERE ")
-		And(s.wheres...).WriteSQL(b)
+		And(wheres...).WriteSQL(b)
 	}
 	if len(s.groupBy) > 0 {
 		b.WriteString(" GROUP BY ")
@@ -274,6 +285,9 @@ func (s *SelectBuilder) ToSQL() (sql string, args []any) { return ToSQL(s) }
 func (s *SelectBuilder) Rows(ctx context.Context) (drops.Rows, error) {
 	if s.db == nil {
 		return nil, ErrNoDB
+	}
+	if s.err != nil {
+		return nil, s.err
 	}
 	sql, args := s.ToSQL()
 	return s.db.Query(ctx, sql, args...)

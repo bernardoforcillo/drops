@@ -46,6 +46,16 @@ once a 1.0 is cut.
   (`ListOf[T]`, `MapOf[K, V]`, `StructOf`), written as literals where
   the driver cannot bind them, and compared in the catalogue's
   spelling so a pushed schema stays in sync.
+- **`drops/duckdb` production patterns.** Global filters
+  (`AddFilter`, built per table instance so an alias is filtered under
+  its own name; in the ON of a joined table so a LEFT JOIN keeps its
+  left rows), `SoftDelete` with entity `SoftDeleteByID` / `Restore`,
+  `IgnoreFilters` and `Unscoped`. `WithRetry` re-runs an `InTx` on
+  DuckDB's write-write conflict — the error its optimistic concurrency
+  raises at once instead of waiting — and on nothing else; a nested
+  `InTx` runs inside the outer transaction and leaves retrying to it.
+  Keyset pagination (`CursorSpec`, `After`, entity `Page`) with an
+  opaque typed cursor, `WithTracer`, and `LoggerHook`.
 - **`drops/mirror` into DuckDB.** `DeriveDuckDB` builds the DuckDB
   table that mirrors a Postgres one and `NewDuckDBSink` keeps it in
   step. Where the ClickHouse sink appends and lets the engine merge,

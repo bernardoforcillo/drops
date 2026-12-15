@@ -22,6 +22,8 @@ type Table struct {
 	uniques     []*namedCols
 	checks      []namedCheck
 	foreignKeys []*CompositeFK
+
+	filters *filterSet
 }
 
 type namedCols struct {
@@ -47,7 +49,7 @@ type CompositeFK struct {
 // NewTable declares a table in the connection's default schema.
 func NewTable(name string) *Table {
 	mustIdent("table", name)
-	return &Table{name: name, byName: map[string]*Column{}}
+	return &Table{name: name, byName: map[string]*Column{}, filters: &filterSet{}}
 }
 
 // NewSchemaTable declares a table in a named schema; it renders as

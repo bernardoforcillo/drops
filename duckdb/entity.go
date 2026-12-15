@@ -135,7 +135,7 @@ func checkDrift(rt reflect.Type, t *Table, colFields []entityColField, cfg entit
 		}
 		var missing []string
 		for _, c := range t.columns {
-			if !mapped[c.name] && !cfg.allowUnmapped[c.name] {
+			if !mapped[c.name] && !cfg.allowUnmapped[c.name] && !c.managed {
 				missing = append(missing, c.name)
 			}
 		}

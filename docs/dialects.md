@@ -431,8 +431,28 @@ Differences that matter:
 - **Sampling and profiling.** `SampleRows` / `SamplePercent` render
   `USING SAMPLE`; `Summarize` profiles a table or a query.
 
-What it does not have yet: tenancy, filters, audit, the outbox and the
-other production patterns, relations, and keyset pagination.
+- **Global filters and soft delete.** `AddFilter(name, func(t) pred)`
+  puts a predicate on every SELECT, UPDATE and DELETE that names the
+  table — in the WHERE for the FROM table, in the ON for a joined one,
+  rebuilt for an alias. `IgnoreFilters(names...)` steps around some,
+  `Unscoped()` around all. `SoftDelete(t)` adds a managed `deletedAt`
+  and its filter; entities get `SoftDeleteByID` and `Restore`.
+- **Retry on write conflicts.** DuckDB's concurrency control is
+  optimistic: a write to a row another open transaction wrote fails at
+  once. `WithRetry(DefaultRetryPolicy())` makes `InTx` re-run the
+  transaction on that error (and only that one — a duplicate key at
+  commit is not retried).
+- **Keyset pagination.** `NewCursorSpec(KeyDesc(At), KeyAsc(ID))`,
+  `After(spec, cursor)` on a SELECT and `Page(ctx, spec, cursor, n)` on
+  an entity query, with an opaque typed cursor.
+- **Tracing and logging.** `WithTracer` opens a span per statement;
+  `LoggerHook` is drops' dialect-neutral logger.
+
+What it does not have yet: row-level tenancy, audit, the outbox and
+relations. Tenancy is deliberately absent rather than late: it would
+put DuckDB under the tenant policy block the other dialects share, and
+for an embedded engine a database file per tenant (`Attach`) is
+usually the stronger isolation.
 
 ## Qdrant
 

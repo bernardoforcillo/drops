@@ -16,6 +16,7 @@ type UpdateBuilder struct {
 	wheres    []drops.Expression
 	returning []drops.Expression
 	all       bool
+	scope     filterScope
 }
 
 // Set appends assignments.
@@ -75,9 +76,9 @@ func (u *UpdateBuilder) WriteSQL(b *drops.Builder) {
 		b.WriteString(" FROM ")
 		b.AppendList(", ", u.from)
 	}
-	if len(u.wheres) > 0 {
+	if wheres := u.scope.scopedWheres(u.wheres, append([]drops.Expression{u.table}, u.from...)...); len(wheres) > 0 {
 		b.WriteString(" WHERE ")
-		And(u.wheres...).WriteSQL(b)
+		And(wheres...).WriteSQL(b)
 	}
 	writeReturning(b, u.returning)
 }
@@ -136,6 +137,7 @@ type DeleteBuilder struct {
 	wheres    []drops.Expression
 	returning []drops.Expression
 	all       bool
+	scope     filterScope
 }
 
 // Using adds a USING list, for a DELETE that joins against another
@@ -169,9 +171,9 @@ func (d *DeleteBuilder) WriteSQL(b *drops.Builder) {
 		b.WriteString(" USING ")
 		b.AppendList(", ", d.using)
 	}
-	if len(d.wheres) > 0 {
+	if wheres := d.scope.scopedWheres(d.wheres, append([]drops.Expression{d.table}, d.using...)...); len(wheres) > 0 {
 		b.WriteString(" WHERE ")
-		And(d.wheres...).WriteSQL(b)
+		And(wheres...).WriteSQL(b)
 	}
 	writeReturning(b, d.returning)
 }

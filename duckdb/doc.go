@@ -69,12 +69,22 @@
 // StructOf. The driver cannot bind a map or a struct, so those are
 // written as literals with each value bound.
 //
+// # Production patterns
+//
+// Tables carry global filters (AddFilter, SoftDelete) that every
+// SELECT, UPDATE and DELETE applies unless it opts out with
+// IgnoreFilters or Unscoped. InTx retries write-write conflicts — the
+// way DuckDB's optimistic concurrency reports two transactions writing
+// one row — under a RetryPolicy (WithRetry). Entity queries page by
+// keyset (Page, with a CursorSpec), and WithTracer and LoggerHook
+// observe every statement.
+//
 // # What is not here
 //
-// Tenancy, default filters, audit, the outbox and the other production
-// patterns of drops/pg are not part of this package. DuckDB is
-// embedded — one process owns the file — and most of what those
-// patterns protect against does not arise; where they are wanted, they
-// will arrive the way they did in the other dialects, with the policy
-// block and the tests that hold it.
+// Row-level tenancy, audit and the outbox of drops/pg are not part of
+// this package. DuckDB is embedded — one process owns the file — and a
+// database file per tenant, mounted with Attach, isolates tenants more
+// strongly than a predicate can. If row-level tenancy is wanted, it
+// will arrive the way it did in the other dialects, with the tenant
+// policy block and the tests that hold it.
 package duckdb

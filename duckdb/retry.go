@@ -17,7 +17,9 @@ import (
 var ErrConflict = errors.New("drops/duckdb: write-write conflict with a concurrent transaction")
 
 // IsConflict reports whether err is a DuckDB write-write conflict —
-// the error a retry of the whole transaction can cure.
+// the error a retry of the whole transaction can cure. That includes
+// the one a DuckLake catalogue raises at commit ("Transaction conflict -
+// attempting to ..."), when another process committed first.
 //
 // A duplicate key reported at commit is not one: it is a constraint
 // the data violates, and running the same transaction again violates
@@ -30,7 +32,8 @@ func IsConflict(err error) bool {
 		return true
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "TransactionContext Error") && strings.Contains(msg, "Conflict on")
+	return strings.Contains(msg, "TransactionContext Error") &&
+		(strings.Contains(msg, "Conflict on") || strings.Contains(msg, "Transaction conflict - "))
 }
 
 // RetryPolicy says how InTx reacts to a failed transaction. Without

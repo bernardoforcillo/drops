@@ -288,6 +288,13 @@ func (c *Col[T]) ValNull(v sql.Null[T]) ColumnValue {
 // value — col = now(), col = col + 1.
 func (c *Col[T]) ValExpr(e drops.Expression) ColumnValue { return exprValue{col: c.Column, expr: e} }
 
+// Assign sets a column to an expression whatever its Go value type —
+// the untyped form of ValExpr, for code that holds columns as
+// *Column (a table walked with Columns, a schema built at runtime).
+func Assign(c ColRef, e drops.Expression) ColumnValue {
+	return exprValue{col: c.col(), expr: e}
+}
+
 // ColumnValue is one column's value in an INSERT row or an UPDATE SET.
 type ColumnValue interface {
 	column() *Column

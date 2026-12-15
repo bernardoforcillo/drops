@@ -16,7 +16,9 @@
 //     is derived, never re-declared, so it cannot drift from the
 //     source.
 //   - [Sink] is where changes go. [NewClickHouseSink] and
-//     [NewQdrantSink] implement it.
+//     [NewQdrantSink] implement it, and [NewDuckDBSink] with
+//     [DeriveDuckDB] mirrors into an embedded DuckDB file instead of
+//     ClickHouse.
 //   - [Pump] moves changes from a [Source] to the sinks, in batches,
 //     with the delivery guarantee the source provides.
 //

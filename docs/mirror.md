@@ -182,11 +182,46 @@ and the queue's own at-least-once redeliveries.
 becomes a reference, and where columns that have no business leaving
 the database are dropped. Returning `nil` drops the change entirely.
 
+## Or into DuckDB
+
+For analytics that live inside the application — a desktop tool, a
+single-node service, a nightly export to Parquet — the mirror can be a
+DuckDB file instead of a ClickHouse cluster:
+
+```go
+docs, _ := mirror.DeriveDuckDB(Docs, mirror.WithDuckDBSchema("analytics"))
+_, err := duckdb.Push(ctx, ddb, duckdb.NewSchema(docs))
+sink, _ := mirror.NewDuckDBSink(ddb, docs)
+```
+
+The types map almost one to one (`MapDuckDBType`): `timestamptz`,
+`interval`, `time`, `jsonb` and `bytea` keep their meaning instead of
+becoming strings. The difference from ClickHouse is in the write.
+DuckDB has real upserts, so the sink writes each batch as one
+`INSERT … ON CONFLICT (key) DO UPDATE … WHERE EXCLUDED._drops_version >
+_drops_version`: the mirror holds one row per key, reads need no
+`FINAL`, and a write older than the stored row does nothing. That
+makes `DuckDBSink` a `VersionAwareSink`, so a fill-mode reseed can
+write through it.
+
+Every column but the key is nullable in the mirror, because a
+tombstone for a key the mirror has never seen carries only the key.
+The same fact makes evolution trivial: a column added at the source is
+a nullable `ADD COLUMN`, which DuckDB always accepts, so re-deriving
+and calling `duckdb.Push` is the whole migration. `Verifier` and
+`Evolver` are ClickHouse-only for now.
+
+DuckDB is embedded, and one process owns a database file for writing:
+run the pump in the program that opened it.
+
 ## What a delete looks like
 
 ClickHouse has no cheap row delete, so a mirrored delete is an ordinary
 insert with the tombstone marker set and a version above the row it
-retires. Qdrant gets a real point delete. Within a batch, changes are
+retires. DuckDB keeps a tombstone too, with every column but the key
+set to NULL — the stored version is what stops an older write from
+bringing the row back — and `NotDeletedDuckDB` filters it out of
+reads. Qdrant gets a real point delete. Within a batch, changes are
 applied in runs of the same kind rather than reordered into
 all-upserts-then-all-deletes — a batch that creates a key and then
 removes it has to end with the point gone.

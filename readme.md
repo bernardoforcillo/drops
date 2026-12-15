@@ -83,8 +83,8 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   dates. MySQL has no transactional DDL, so a failed migration leaves
   the schema half changed — that is the documented contract, and
   `Push` reports how far it got.
-- **`drops/mirror`** — one Postgres table, mirrored into ClickHouse for
-  analytics and Qdrant for search. The ClickHouse schema is *derived*
+- **`drops/mirror`** — one Postgres table, mirrored into ClickHouse (or
+  an embedded DuckDB file) for analytics and Qdrant for search. The ClickHouse schema is *derived*
   from the pg one rather than declared twice, and changes flow through
   the durable outbox so the copies cannot silently diverge. It also
   covers what an operator has to do to a running mirror: `Reseeder`

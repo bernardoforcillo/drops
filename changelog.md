@@ -46,6 +46,16 @@ once a 1.0 is cut.
   (`ListOf[T]`, `MapOf[K, V]`, `StructOf`), written as literals where
   the driver cannot bind them, and compared in the catalogue's
   spelling so a pushed schema stays in sync.
+- **`drops/mirror` into DuckDB.** `DeriveDuckDB` builds the DuckDB
+  table that mirrors a Postgres one and `NewDuckDBSink` keeps it in
+  step. Where the ClickHouse sink appends and lets the engine merge,
+  this one upserts behind a version guard (`ON CONFLICT … DO UPDATE …
+  WHERE EXCLUDED._drops_version > _drops_version`), so the mirror holds
+  one row per key, reads need no `FINAL`, and the sink is a
+  `VersionAwareSink` a fill-mode reseed can write through. Deletes
+  leave a tombstone with the data cleared. Values are cast to the
+  column's type in SQL, so what the outbox's JSON makes of a row
+  (float64 numbers, string timestamps, base64 bytes) lands typed.
 - **Running drops on Cloudflare: seven products, seven different
   relationships to this library.** Only one of them is a database
   drops speaks to, and getting that straight is the first thing the

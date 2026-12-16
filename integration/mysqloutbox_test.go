@@ -3,10 +3,12 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/bernardoforcillo/drops"
 	"github.com/bernardoforcillo/drops/mysql"
 )
 
@@ -29,6 +31,53 @@ func mysqlOrderedOutbox(t *testing.T, aggType, aggID string, kinds ...string) (*
 		t.Fatalf("emit: %v", err)
 	}
 	return db, ob
+}
+
+// The lock has to outlive the commit. GET_LOCK belongs to the session,
+// so releasing it inside the transaction let a second worker in before
+// the first one's publishedAt writes were visible: it read the same
+// events as pending and delivered them again. The hook runs that second
+// worker at exactly that moment, as soon as the lock is released.
+func TestMySQLOutboxReleasesTheAggregateLockAfterTheCommit(t *testing.T) {
+	db, ob := mysqlOrderedOutbox(t, "order", "acct-1", "e1", "e2")
+	ctx := context.Background()
+
+	var releases int
+	var again []string
+	hooked := db.WithHook(func(_ context.Context, e drops.QueryEvent) {
+		if !strings.Contains(e.SQL, "RELEASE_LOCK") {
+			return
+		}
+		releases++
+		if err := ob.DrainAggregate(ctx, "order", "acct-1", 10, func(_ *mysql.DB, events []mysql.OutboxEvent) error {
+			for _, ev := range events {
+				again = append(again, ev.Kind)
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("second drain: %v", err)
+		}
+	})
+
+	var first int
+	err := mysql.NewOutbox(hooked, ob.Table()).DrainAggregate(ctx, "order", "acct-1", 10, func(tx *mysql.DB, events []mysql.OutboxEvent) error {
+		first = len(events)
+		for _, ev := range events {
+			if _, err := tx.Exec(ctx, "UPDATE `"+ob.Table()+"` SET `publishedAt` = UTC_TIMESTAMP(6) WHERE `id` = ?", ev.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("first drain: %v", err)
+	}
+	if first != 2 || releases != 1 {
+		t.Fatalf("first drain saw %d events and released %d times, want 2 and 1", first, releases)
+	}
+	if len(again) != 0 {
+		t.Fatalf("a second worker was handed %v after the first had published them", again)
+	}
 }
 
 // Two workers, one aggregate, one server — the same shape the

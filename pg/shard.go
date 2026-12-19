@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 
@@ -114,11 +115,15 @@ func (s *Sharded) Query(ctx context.Context, sql string, args ...any) (drops.Row
 // on that shard for its lifetime — drops does not model cross-
 // shard 2PC.
 func (s *Sharded) Begin(ctx context.Context) (drops.Tx, error) {
+	return s.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (s *Sharded) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
 	drv, err := s.shardForCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return drv.Begin(ctx)
+	return drops.BeginTx(ctx, drv, opts)
 }
 
 // Shards returns a copy of the underlying drivers in declaration

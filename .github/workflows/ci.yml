@@ -203,6 +203,22 @@ jobs:
         # servers are already paid for by then.
         run: go test ./... -race -count=1 -v
 
+  gocloud:
+    name: Optional Go Cloud adapters
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: adapters/gocloud
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: adapters/gocloud/go.mod
+          cache-dependency-path: adapters/gocloud/go.sum
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go test ./... -count=1
+
   # ── the pgx driver module ────────────────────────────────────────────
   # pgxdriver is a module of its own so pgx does not reach the build of
   # a user on MySQL, SQLite or ClickHouse. It is not in the root ./... ,

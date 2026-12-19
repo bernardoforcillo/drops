@@ -2,6 +2,7 @@ package drops
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -26,26 +27,32 @@ func rollbackCtx(parent context.Context) (context.Context, context.CancelFunc) {
 // Rollback uses a detached context with its own short timeout so a
 // cancelled or expired caller-ctx doesn't prevent the cleanup from
 // running.
-func InTx(ctx context.Context, d Driver, fn func(Tx) error) (err error) {
-	tx, err := d.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if p := recover(); p != nil {
-			rctx, cancel := rollbackCtx(ctx)
-			_ = tx.Rollback(rctx)
-			cancel()
-			panic(p)
-		}
+func InTx(ctx context.Context, d Driver, fn func(Tx) error) error {
+	return InTxWith(ctx, d, TxOptions{}, fn)
+}
+
+// InTxWith is InTx with explicit isolation, access mode and post-commit work.
+func InTxWith(ctx context.Context, d Driver, opts TxOptions, fn func(Tx) error) error {
+	return opts.Run(d, func(o sql.TxOptions) error {
+		tx, err := BeginTx(ctx, d, o)
 		if err != nil {
-			rctx, cancel := rollbackCtx(ctx)
-			_ = tx.Rollback(rctx)
-			cancel()
-			return
+			return err
 		}
-		err = tx.Commit(ctx)
-	}()
-	err = fn(tx)
-	return err
+		finished := false
+		defer func() {
+			if !finished {
+				rctx, cancel := rollbackCtx(ctx)
+				defer cancel()
+				_ = tx.Rollback(rctx)
+			}
+		}()
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		finished = true
+		return tx.Commit(ctx)
+	})
 }

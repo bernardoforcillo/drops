@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"time"
 
@@ -286,11 +287,15 @@ func (q *queueTimed) Query(ctx context.Context, sql string, args ...any) (drops.
 }
 
 func (q *queueTimed) Begin(ctx context.Context) (drops.Tx, error) {
+	return q.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (q *queueTimed) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
 	conn, release, err := q.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := conn.Begin(ctx)
+	tx, err := drops.BeginTx(ctx, conn, opts)
 	if err != nil {
 		_ = release()
 		return nil, err

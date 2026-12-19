@@ -122,7 +122,10 @@ func TestJanitorSweepsExpired(t *testing.T) {
 	// Wait long enough for the janitor to wake; meanwhile advance the
 	// virtual clock so the expiry has passed.
 	clock.advance(50 * time.Millisecond)
-	time.Sleep(40 * time.Millisecond)
+	deadline := time.Now().Add(time.Second)
+	for c.Len() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if l := c.Len(); l != 0 {
 		t.Errorf("janitor didn't clear expired entries; Len = %d", l)
 	}

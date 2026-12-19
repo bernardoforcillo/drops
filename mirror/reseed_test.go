@@ -142,14 +142,18 @@ func (d *reseedDriver) Query(_ context.Context, sql string, args ...any) (drops.
 		}}}, nil
 
 	case strings.HasPrefix(sql, reseedKeyScanPrefix):
-		after := args[0].(int64)
+		hasCursor := strings.Contains(sql, `"docs"."id" > $1`)
+		var after int64
+		if hasCursor {
+			after = args[0].(int64)
+		}
 		limit := int(args[len(args)-1].(int64))
 		var data [][]any
 		for _, r := range d.rows {
 			if d.hides(sql, r.id) {
 				continue
 			}
-			if r.id > after && len(data) < limit {
+			if (!hasCursor || r.id > after) && len(data) < limit {
 				data = append(data, []any{r.id})
 			}
 		}
@@ -450,10 +454,13 @@ func TestReseedWalkIsCursoredNotOffset(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	scans := d.keyScans()
-	if len(scans) == 0 {
-		t.Fatal("no key scan was issued")
+	if len(scans) < 2 {
+		t.Fatal("expected initial and resumed scans")
 	}
-	sql := scans[0].sql
+	if strings.Contains(scans[0].sql, " WHERE ") || !strings.Contains(scans[0].sql, `ORDER BY "docs"."id" LIMIT $1`) {
+		t.Fatalf("unexpected initial scan: %s", scans[0].sql)
+	}
+	sql := scans[1].sql
 	for _, want := range []string{`"docs"."id" > $1`, `ORDER BY "docs"."id"`, "LIMIT $2"} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("key scan missing %s\ngot %s", want, sql)
@@ -919,7 +926,10 @@ func TestReseedWhereNarrowsBothStatements(t *testing.T) {
 		wantKeyScan = `("docs"."id" > $1) AND ("docs"."views" <> $2) AND ("docs"."title" <> $3)`
 		wantRowRead = `("docs"."id" >= $1) AND ("docs"."id" <= $2) AND ("docs"."views" <> $3) AND ("docs"."title" <> $4)`
 	)
-	if got := reseedWhereClause(scans[0].sql); got != wantKeyScan {
+	if got := reseedWhereClause(scans[0].sql); got != `("docs"."views" <> $1) AND ("docs"."title" <> $2)` {
+		t.Errorf("initial scan WHERE = %s", got)
+	}
+	if got := reseedWhereClause(scans[1].sql); got != wantKeyScan {
 		t.Errorf("key scan WHERE = %s\nwant                %s", got, wantKeyScan)
 	}
 	if got := reseedWhereClause(reads[0].sql); got != wantRowRead {
@@ -1041,4 +1051,28 @@ func TestReseedRejectsUnwalkableSources(t *testing.T) {
 			t.Error("expected an error: a repair is delivered through the outbox")
 		}
 	})
+}
+
+func TestReseedSignedKeysResumeAfterZero(t *testing.T) {
+	ctx := context.Background()
+	d := newReseedDriver(-1<<63, -1, 0, 1)
+	sink := &chunkSink{name: "sink", failNth: 4}
+	r := newFill(t, d, sink).ChunkSize(1)
+	if err := r.Run(ctx); err == nil {
+		t.Fatal("expected failure on the fourth key")
+	}
+	status, err := r.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Processed != 3 || status.LastID != 0 {
+		t.Fatalf("unexpected checkpoint: %+v", status)
+	}
+	if err := newFill(t, d, sink).ChunkSize(1).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-9223372036854775808", "-1", "0", "1"}
+	if got := reseedChangeKeys(sink.seen); !reflect.DeepEqual(got, want) {
+		t.Fatalf("seeded %v, want %v", got, want)
+	}
 }

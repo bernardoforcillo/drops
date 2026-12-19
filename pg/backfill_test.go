@@ -318,3 +318,80 @@ func TestBackfillStateTableHasExpectedColumns(t *testing.T) {
 		}
 	}
 }
+
+type failedStatusRows struct{ fakeRows }
+
+func (*failedStatusRows) Err() error { return errors.New("read error") }
+
+type failedStatusDriver struct{ *backfillDriver }
+
+func (*failedStatusDriver) Query(context.Context, string, ...any) (drops.Rows, error) {
+	return &failedStatusRows{}, nil
+}
+
+func TestBackfillStatusReturnsRowsError(t *testing.T) {
+	_, err := pg.NewBackfill(pg.New(&failedStatusDriver{newBackfillDriver()}), "x").Status(context.Background())
+	if err == nil {
+		t.Error("read error ignored")
+	}
+}
+
+type checkpointDriver struct {
+	*backfillDriver
+	commits, rollbacks int
+	failed             bool
+}
+type checkpointTx struct {
+	backfillTx
+	d *checkpointDriver
+}
+
+func (d *checkpointDriver) Begin(context.Context) (drops.Tx, error) {
+	return &checkpointTx{backfillTx{d.backfillDriver}, d}, nil
+}
+func (tx *checkpointTx) Commit(context.Context) error {
+	tx.d.commits++
+	return nil
+}
+func (tx *checkpointTx) Rollback(context.Context) error {
+	tx.d.rollbacks++
+	return nil
+}
+func (tx *checkpointTx) Exec(ctx context.Context, q string, args ...any) (drops.Result, error) {
+	return tx.d.Exec(ctx, q, args...)
+}
+
+var errCheckpoint = errors.New("checkpoint failure")
+
+func (d *checkpointDriver) Exec(ctx context.Context, q string, args ...any) (drops.Result, error) {
+	if !d.failed && strings.HasPrefix(sqlPrefix(q), "INSERT INTO") {
+		d.failed = true
+		return nil, errCheckpoint
+	}
+	return d.backfillDriver.Exec(ctx, q, args...)
+}
+
+func TestBackfillCheckpointFailureRollsBackChunk(t *testing.T) {
+	d := &checkpointDriver{backfillDriver: newBackfillDriver()}
+	b := pg.NewBackfill(pg.New(d), "x").Throttle(0).Fetch(func(_ context.Context, id int64, _ int) ([]int64, int64, error) {
+		if id > 0 {
+			return nil, id, nil
+		}
+		return []int64{1}, 1, nil
+	}).Process(func(ctx context.Context, tx *pg.DB, ids []int64) error {
+		_, err := tx.Exec(ctx, "UPDATE counter SET n=n+1")
+		return err
+	})
+	if err := b.Run(context.Background()); !errors.Is(err, errCheckpoint) {
+		t.Fatalf("expected checkpoint error, got %v", err)
+	}
+	if d.rollbacks != 1 || d.commits != 0 {
+		t.Fatalf("failed checkpoint: %d rollbacks, %d commits", d.rollbacks, d.commits)
+	}
+	if err := b.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.commits != 1 {
+		t.Errorf("%d commits for same chunk, want 1", d.commits)
+	}
+}

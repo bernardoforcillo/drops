@@ -510,7 +510,7 @@ func (r *Reseeder) backfill() *pg.Backfill {
 		ChunkSize(r.chunkSize).
 		Throttle(r.throttle).
 		StateTable(r.stateTable).
-		Fetch(r.fetchKeys).
+		FetchWithCursor(r.fetchKeys).
 		Process(r.processChunk)
 	if r.onProgress != nil {
 		bf.OnProgress(r.onProgress)
@@ -528,8 +528,8 @@ func (r *Reseeder) backfill() *pg.Backfill {
 // the chunk transaction. That is what lets repair mode hold FOR SHARE
 // over exactly the rows it emits: a lock taken here would be released
 // the moment this statement's implicit transaction ended.
-func (r *Reseeder) fetchKeys(ctx context.Context, lastKey int64, limit int) ([]int64, int64, error) {
-	sql, args, err := r.keysSQL(ctx, lastKey, limit)
+func (r *Reseeder) fetchKeys(ctx context.Context, lastKey int64, hasCursor bool, limit int) ([]int64, int64, error) {
+	sql, args, err := r.keysSQL(ctx, lastKey, hasCursor, limit)
 	if err != nil {
 		return nil, lastKey, err
 	}
@@ -547,9 +547,7 @@ func (r *Reseeder) fetchKeys(ctx context.Context, lastKey int64, limit int) ([]i
 			return nil, lastKey, fmt.Errorf("drops/mirror: reseed %s: scanning key %q of %q: %w", r.name, r.key.Name(), r.src.Name(), err)
 		}
 		keys = append(keys, k)
-		if k > next {
-			next = k
-		}
+		next = k // keysSQL orders by ascending primary key.
 	}
 	if err := rows.Err(); err != nil {
 		return nil, lastKey, fmt.Errorf("drops/mirror: reseed %s: reading keys of %q: %w", r.name, r.src.Name(), err)
@@ -691,10 +689,12 @@ func (r *Reseeder) seedVersion() uint64 {
 }
 
 // keysSQL renders the cursor-advancing scan.
-func (r *Reseeder) keysSQL(ctx context.Context, lastKey int64, limit int) (string, []any, error) {
-	q := r.read(r.key).
-		Where(pg.Gt(r.key, lastKey)).
-		Where(r.where...).
+func (r *Reseeder) keysSQL(ctx context.Context, lastKey int64, hasCursor bool, limit int) (string, []any, error) {
+	q := r.read(r.key)
+	if hasCursor {
+		q = q.Where(pg.Gt(r.key, lastKey))
+	}
+	q = q.Where(r.where...).
 		OrderBy(r.key).
 		Limit(int64(limit))
 	sql, args, err := q.ToSQLCtx(ctx)

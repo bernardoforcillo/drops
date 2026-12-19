@@ -242,10 +242,14 @@ if err := seed.Run(ctx); err != nil {
 }
 ```
 
-It is cursored, not offset — progress is committed after every chunk
-and keyed by the job name, so an interrupted seed of a large table
-resumes where it stopped rather than starting over. A chunk that fails
-leaves the cursor alone, so the chunk is replayed rather than skipped.
+The first scan includes negative keys and zero. Each chunk saves its
+last key in the same PostgreSQL transaction as its database writes.
+A restart with the same job name resumes strictly after that key, even
+when the key is zero. External sinks can receive a chunk again if they
+accepted it before the transaction failed.
+
+If an earlier version skipped nonpositive keys, use a fresh job name
+to rescan the table. Existing checkpoints retain their position.
 
 There are two modes, and the difference is which rows they can correct.
 

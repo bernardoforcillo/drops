@@ -75,6 +75,56 @@ outside the database, or an idempotency key covering them — can add the
 first two. That is a property of your transaction, which is why the
 function will not assume it.
 
+### Transaction options and savepoints
+
+Use `InTxWith` when the database needs to enforce a specific isolation
+level. In this example, a business rule can discard an optional change
+while keeping the order. The cache entry is invalidated after commit.
+
+```go
+opts := drops.TxOptions{
+    Isolation:   sql.LevelSerializable,
+    AfterCommit: func() { invalidateOrder(orderID) },
+}
+err := db.InTxWith(ctx, opts, func(tx *pg.DB) error {
+    if err := saveOrder(ctx, tx, orderID); err != nil {
+        return err
+    }
+    err := tx.Savepoint(ctx, func(inner *pg.DB) error {
+        return applyDiscount(ctx, inner, orderID)
+    })
+    if err == errDiscountUnavailable {
+        return nil
+    }
+    return err
+})
+```
+
+Here `errDiscountUnavailable` is an application sentinel. Compare it
+directly so that a joined rollback or release error aborts the outer
+transaction. A savepoint requires an active transaction. Use one scope
+at a time on the same connection. Scopes may nest. A successful release
+still leaves all changes subject to the outer rollback.
+
+The transaction body can run multiple times under a retry policy.
+`AfterCommit` runs synchronously once after a successful outer commit.
+A panic there propagates after the data is committed. A process crash
+can skip the callback, so use a transactional outbox for durable work.
+Set options and callbacks on the outer transaction only.
+
+- PostgreSQL via `pgxdriver` supports default, read committed, repeatable
+  read and serializable isolation. `ReadOnly: true` keeps normal primary
+  routing. Use `InReadTx` to request replica routing.
+- `stdlib` forwards options to `database/sql`. Check what the underlying
+  driver and server support, including for MySQL.
+- The SQLite dialect supports savepoints and callbacks. It rejects
+  explicit isolation and read-only options with `drops.ErrTxOptionsUnsupported`.
+
+For a raw `drops.Driver`, use `drops.InTxWith(ctx, drv, opts, fn)` and
+`drops.Savepoint(ctx, tx, fn)`. Drivers can implement `drops.TxBeginner`
+to accept SQL options. Defaults still call `Driver.Begin`. Manual
+`BeginTx` takes `sql.TxOptions` and leaves commit and rollback to the caller.
+
 ### Read routing corrects itself
 
 `Replicated` decides where a statement goes by reading its leading

@@ -6,6 +6,29 @@ compile time, and entity CRUD — across PostgreSQL, MySQL, SQLite,
 ClickHouse and Qdrant, and on Cloudflare D1, Vectorize, Workers AI,
 Workers KV, R2 and Queues.
 
+## Upgrading to 0.8.0
+
+See the [changelog](../changelog.md#080---2026-12-19) for the full list.
+The core module still requires Go 1.22 and has no external dependencies.
+
+```sh
+go get github.com/bernardoforcillo/drops@v0.8.0
+```
+
+Install only the optional modules your application imports.
+
+| Module | Minimum Go | Install |
+|---|---|---|
+| [Native PostgreSQL](getting-started.md) | 1.25 | `go get github.com/bernardoforcillo/drops/pgxdriver@v0.8.0` |
+| [Go Cloud](events-storage.md) | 1.26 | `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.8.0` |
+
+Existing `InTx` calls keep their defaults. For [transaction options and
+savepoints](operations.md#transaction-options-and-savepoints), upgrade
+the PostgreSQL adapter alongside the core if you use pgx. Use the
+[cache guide](caching.md#in-process-eviction) to tune expiry sweeps.
+For existing [mirror reseeds](mirror.md), choose a new job name if a
+previous run skipped keys at or below zero.
+
 ## Start here
 
 | | |
@@ -19,6 +42,8 @@ Workers KV, R2 and Queues.
 
 | | |
 |---|---|
+| [Plugins and background jobs](jobs.md) | Component lifecycle, typed workers, SQL and Redis queues, retries and cron. |
+| [Events and object storage](events-storage.md) | Typed delivery, transactional outbox, files and optional cloud adapters. |
 | [Choosing a dialect](dialects.md) | What each of the six backends gives you, and what it does not. Read this before porting a schema. |
 | [Running on Cloudflare](cloudflare.md) | D1, Vectorize, Workers AI, Workers KV, R2, Queues and Hyperdrive — which of them is a database, what each one takes away, and the session that makes read replication safe. |
 | [Vector search](vector-search.md) | One query vocabulary over pgvector, ClickHouse and Qdrant. |

@@ -48,7 +48,11 @@ func (d *poolDriver) Query(ctx context.Context, sqlStr string, args ...any) (dro
 }
 
 func (d *poolDriver) Begin(ctx context.Context) (drops.Tx, error) {
-	tx, err := d.db.BeginTx(ctx, nil)
+	return d.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (d *poolDriver) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
+	tx, err := d.db.BeginTx(ctx, &opts)
 	if err != nil {
 		return nil, err
 	}

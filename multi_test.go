@@ -415,3 +415,33 @@ func (d *commitFailDriver) Begin(ctx context.Context) (drops.Tx, error) {
 	d.recordingDriver.tx.commitErr = d.err
 	return tx, nil
 }
+
+// A step may keep its view and read it while later steps are executing.
+func TestMultiPriorViewConcurrentRead(t *testing.T) {
+	ctx := context.Background()
+	m := drops.NewMulti()
+	m.Run("first", func(context.Context, drops.Tx, drops.Results) (any, error) { return nil, nil })
+	done := make(chan struct{})
+	m.Run("second", func(_ context.Context, _ drops.Tx, prior drops.Results) (any, error) {
+		go func() {
+			defer close(done)
+			for i := 0; i < 1000; i++ {
+				if v, ok := prior.Get("first"); !ok || v != nil || prior.Len() != 1 || prior.Has("second") || prior.Has("last") {
+					t.Error("snapshot changed")
+					return
+				}
+				if _, err := drops.StepResult[int](prior, "last"); !errors.Is(err, drops.ErrNoSuchStep) {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+		return 2, nil
+	})
+	m.Run("last", func(context.Context, drops.Tx, drops.Results) (any, error) { return 3, nil })
+	res, err := m.ExecIn(ctx, nil)
+	<-done
+	if err != nil || res.Len() != 3 || !res.Has("last") {
+		t.Fatal(res, err)
+	}
+}

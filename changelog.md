@@ -8,6 +8,34 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
+### Added
+
+- Use `InTxWith` for isolation, read-only transactions and a synchronous
+  `AfterCommit` callback. Use nested `Savepoint` scopes for partial rollback
+  on PostgreSQL, MySQL and SQLite. SQLite rejects explicit isolation and
+  read-only options. Existing drivers keep working with default options.
+- Start plugins in dependency order and stop them in reverse. Run typed jobs
+  with memory, SQL or Redis stores, retries and cron schedules.
+- Publish typed events in process, via jobs, Cloudflare Queues or a
+  PostgreSQL outbox. Store objects in memory, on disk or in R2.
+  The optional Go Cloud module adds bucket and Pub/Sub adapters.
+
+### Changed
+
+- Bounded memory caches unlink expired keys directly from the FIFO.
+  Unbounded caches skip eviction tracking. Keys expire at the TTL boundary.
+- `Multi` shares a result index across steps. Each step sees only completed
+  results. Retaining a view can keep later values in memory.
+
+### Fixed
+
+- PostgreSQL backfills commit each checkpoint with its chunk. A failed
+  commit no longer lets error reporting move the checkpoint backwards.
+- Mirror reseeds include negative and zero keys on the first scan.
+  Use a fresh job name to rescan rows skipped by older versions.
+
 ## [0.7.1] - 2026-12-15
 
 ### Fixed

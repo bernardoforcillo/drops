@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -358,11 +359,15 @@ func (d *registryDriver) Query(ctx context.Context, sql string, args ...any) (dr
 }
 
 func (d *registryDriver) Begin(ctx context.Context) (drops.Tx, error) {
+	return d.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (d *registryDriver) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
 	e, callCtx, err := d.reg.register(ctx, KindTx, "")
 	if err != nil {
 		return nil, err
 	}
-	tx, err := d.drv.Begin(callCtx)
+	tx, err := drops.BeginTx(callCtx, d.drv, opts)
 	if err != nil {
 		d.reg.deregister(e)
 		return nil, err

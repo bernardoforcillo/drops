@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/bernardoforcillo/drops"
@@ -67,13 +68,26 @@ func (db *DB) Ping(ctx context.Context) error {
 // Begin opens a transaction and returns a DB bound to it plus the raw
 // Tx. Prefer InTx for automatic commit/rollback.
 func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
+	return db.BeginTx(ctx, sql.TxOptions{})
+}
+
+// BeginTx is Begin with explicit SQL transaction options.
+func (db *DB) BeginTx(ctx context.Context, opts sql.TxOptions) (*DB, drops.Tx, error) {
+	// SQLite drivers can silently ignore access mode and isolation.
+	if opts != (sql.TxOptions{}) {
+		return nil, nil, drops.ErrTxOptionsUnsupported
+	}
+
 	start := time.Now()
-	tx, err := db.drv.Begin(ctx)
+	tx, err := drops.BeginTx(ctx, db.drv, opts)
 	db.emit(ctx, drops.QueryEvent{Kind: "begin", Duration: time.Since(start), Err: err})
 	if err != nil {
 		return nil, nil, err
 	}
-	return &DB{drv: tx, hook: db.hook, retry: db.retry, tracer: db.tracer}, tx, nil
+	inner := *db
+	inner.drv = tx
+	inner.retry = nil
+	return &inner, tx, nil
 }
 
 // InTx runs fn inside a transaction, committing on nil and rolling back
@@ -86,14 +100,30 @@ func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
 // SQLITE_LOCKED by default), up to MaxAttempts times, sleeping Backoff
 // between attempts. Callbacks must be idempotent across retries.
 func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
+	return db.InTxWith(ctx, drops.TxOptions{}, fn)
+}
+
+// Savepoint runs a nested scope on a transaction-bound DB. An error
+// rolls back only this scope. Propagate it to abort the outer transaction.
+func (db *DB) Savepoint(ctx context.Context, fn func(*DB) error) error {
+	return drops.Savepoint(ctx, db.drv, func() error { return fn(db) })
+}
+
+// InTxWith applies SQL options on every attempt and runs AfterCommit once
+// after the outer transaction succeeds.
+func (db *DB) InTxWith(ctx context.Context, opts drops.TxOptions, fn func(*DB) error) error {
+	return opts.Run(db.drv, func(o sql.TxOptions) error { return db.runTx(ctx, o, fn) })
+}
+
+func (db *DB) runTx(ctx context.Context, opts sql.TxOptions, fn func(*DB) error) error {
 	if db.retry == nil {
-		return db.inTxOnce(ctx, fn)
+		return db.inTxOnce(ctx, opts, fn)
 	}
 	policy := *db.retry
 	attempts := policy.attempts()
 	var err error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		err = db.inTxOnce(ctx, fn)
+		err = db.inTxOnce(ctx, opts, fn)
 		if err == nil || attempt == attempts || !policy.shouldRetry(err) {
 			return err
 		}
@@ -107,14 +137,11 @@ func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
 }
 
 // inTxOnce runs fn inside exactly one transaction.
-func (db *DB) inTxOnce(ctx context.Context, fn func(*DB) error) (err error) {
-	bstart := time.Now()
-	tx, berr := db.drv.Begin(ctx)
-	db.emit(ctx, drops.QueryEvent{Kind: "begin", Duration: time.Since(bstart), Err: berr})
-	if berr != nil {
-		return berr
+func (db *DB) inTxOnce(ctx context.Context, opts sql.TxOptions, fn func(*DB) error) (err error) {
+	inner, tx, err := db.BeginTx(ctx, opts)
+	if err != nil {
+		return err
 	}
-	inner := &DB{drv: tx, hook: db.hook, retry: db.retry, tracer: db.tracer}
 	rollback := func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -122,23 +149,22 @@ func (db *DB) inTxOnce(ctx context.Context, fn func(*DB) error) (err error) {
 		rerr := tx.Rollback(rctx)
 		db.emit(rctx, drops.QueryEvent{Kind: "rollback", Duration: time.Since(rstart), Err: rerr})
 	}
+	finished := false
 	defer func() {
-		if p := recover(); p != nil {
+		if !finished {
 			rollback()
-			panic(p)
-		}
-		if err != nil {
-			rollback()
-			return
-		}
-		cstart := time.Now()
-		cerr := tx.Commit(ctx)
-		db.emit(ctx, drops.QueryEvent{Kind: "commit", Duration: time.Since(cstart), Err: cerr})
-		if cerr != nil {
-			err = cerr
 		}
 	}()
-	err = fn(inner)
+	if err := fn(inner); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	finished = true
+	start := time.Now()
+	err = tx.Commit(ctx)
+	db.emit(ctx, drops.QueryEvent{Kind: "commit", Duration: time.Since(start), Err: err})
 	return err
 }
 

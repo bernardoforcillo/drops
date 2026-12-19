@@ -44,6 +44,7 @@ package pgxdriver
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -103,7 +104,15 @@ func (d *poolDriver) Query(ctx context.Context, sql string, args ...any) (drops.
 }
 
 func (d *poolDriver) Begin(ctx context.Context) (drops.Tx, error) {
-	tx, err := d.pool.Begin(ctx)
+	return d.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (d *poolDriver) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
+	cfg, err := pgxOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := d.pool.BeginTx(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +255,15 @@ func (c *connDriver) Query(ctx context.Context, sql string, args ...any) (drops.
 }
 
 func (c *connDriver) Begin(ctx context.Context) (drops.Tx, error) {
-	tx, err := c.conn.Begin(ctx)
+	return c.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (c *connDriver) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
+	cfg, err := pgxOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := c.conn.BeginTx(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -353,4 +370,23 @@ func identifier(table string) pgx.Identifier {
 		}
 	}
 	return pgx.Identifier{table}
+}
+
+func pgxOptions(opts sql.TxOptions) (pgx.TxOptions, error) {
+	var cfg pgx.TxOptions
+	switch opts.Isolation {
+	case sql.LevelDefault:
+	case sql.LevelReadCommitted:
+		cfg.IsoLevel = pgx.ReadCommitted
+	case sql.LevelRepeatableRead:
+		cfg.IsoLevel = pgx.RepeatableRead
+	case sql.LevelSerializable:
+		cfg.IsoLevel = pgx.Serializable
+	default:
+		return cfg, drops.ErrTxOptionsUnsupported
+	}
+	if opts.ReadOnly {
+		cfg.AccessMode = pgx.ReadOnly
+	}
+	return cfg, nil
 }

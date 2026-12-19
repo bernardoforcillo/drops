@@ -15,8 +15,8 @@ replace github.com/bernardoforcillo/drops/pgxdriver => ../pgxdriver
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.48.0
-	github.com/bernardoforcillo/drops v0.0.0
-	github.com/bernardoforcillo/drops/pgxdriver v0.0.0-00010101000000-000000000000
+	github.com/bernardoforcillo/drops v0.8.0
+	github.com/bernardoforcillo/drops/pgxdriver v0.8.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/jackc/pgx/v5 v5.10.0

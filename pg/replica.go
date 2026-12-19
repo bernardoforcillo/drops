@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -332,7 +333,11 @@ func (r *Replicated) stickyFor(s *rywState) time.Duration {
 // The returned Tx therefore re-arms any read-your-writes window on ctx
 // when it commits having executed at least one statement.
 func (r *Replicated) Begin(ctx context.Context) (drops.Tx, error) {
-	tx, err := r.primary.Begin(ctx)
+	return r.BeginTx(ctx, sql.TxOptions{})
+}
+
+func (r *Replicated) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
+	tx, err := drops.BeginTx(ctx, r.primary, opts)
 	if err != nil || tx == nil {
 		return tx, err
 	}

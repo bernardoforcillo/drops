@@ -55,7 +55,7 @@ type Backfill struct {
 	throttle   time.Duration
 	stateTable string
 
-	fetch      func(ctx context.Context, lastID int64, limit int) ([]int64, int64, error)
+	fetch      func(ctx context.Context, lastID int64, hasCursor bool, limit int) ([]int64, int64, error)
 	process    func(ctx context.Context, tx *DB, ids []int64) error
 	onProgress func(processed, lastID int64)
 	pauseLag   *replicaLagGate
@@ -111,6 +111,19 @@ func (b *Backfill) StateTable(name string) *Backfill {
 // last-ID (typically max(ids)), and any error. Return an empty
 // slice to signal completion.
 func (b *Backfill) Fetch(fn func(ctx context.Context, lastID int64, limit int) ([]int64, int64, error)) *Backfill {
+	if fn == nil {
+		b.fetch = nil
+		return b
+	}
+	return b.FetchWithCursor(func(ctx context.Context, lastID int64, _ bool, limit int) ([]int64, int64, error) {
+		return fn(ctx, lastID, limit)
+	})
+}
+
+// FetchWithCursor is like Fetch, but hasCursor reports whether a chunk
+// has committed. Omit the lower bound on the first scan to include zero
+// and negative keys. A committed lastID of zero is a valid cursor.
+func (b *Backfill) FetchWithCursor(fn func(ctx context.Context, lastID int64, hasCursor bool, limit int) ([]int64, int64, error)) *Backfill {
 	b.fetch = fn
 	return b
 }
@@ -173,6 +186,9 @@ func (b *Backfill) Status(ctx context.Context) (BackfillStatus, error) {
 	}
 	defer rows.Close()
 	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return BackfillStatus{}, err
+		}
 		return BackfillStatus{Name: b.name}, nil
 	}
 	var s BackfillStatus
@@ -226,7 +242,7 @@ func (b *Backfill) Run(ctx context.Context) error {
 		if err := b.waitForReplicaLag(ctx); err != nil {
 			return err
 		}
-		ids, nextLastID, err := b.fetch(ctx, lastID, b.chunkSize)
+		ids, nextLastID, err := b.fetch(ctx, lastID, processed > 0, b.chunkSize)
 		if err != nil {
 			_ = b.persistError(ctx, lastID, processed, err)
 			return err
@@ -234,19 +250,19 @@ func (b *Backfill) Run(ctx context.Context) error {
 		if len(ids) == 0 {
 			return b.persistComplete(ctx, lastID, processed)
 		}
-		// Process the chunk inside a transaction so partial
-		// failures roll back cleanly.
+		// Commit the checkpoint with the chunk so a failed checkpoint
+		// cannot leave committed database work behind for a retry.
+		nextProcessed := processed + int64(len(ids))
 		if err := b.db.InTx(ctx, func(tx *DB) error {
-			return b.process(ctx, tx, ids)
+			if err := b.process(ctx, tx, ids); err != nil {
+				return err
+			}
+			return b.persistProgress(ctx, tx, nextLastID, nextProcessed)
 		}); err != nil {
 			_ = b.persistError(ctx, lastID, processed, err)
 			return err
 		}
-		processed += int64(len(ids))
-		lastID = nextLastID
-		if err := b.persistProgress(ctx, lastID, processed); err != nil {
-			return err
-		}
+		processed, lastID = nextProcessed, nextLastID
 		if b.onProgress != nil {
 			b.onProgress(processed, lastID)
 		}
@@ -261,7 +277,7 @@ func (b *Backfill) Run(ctx context.Context) error {
 }
 
 // persistProgress upserts the current state row.
-func (b *Backfill) persistProgress(ctx context.Context, lastID, processed int64) error {
+func (b *Backfill) persistProgress(ctx context.Context, tx *DB, lastID, processed int64) error {
 	sql := fmt.Sprintf(`
 		INSERT INTO %s ("name", "lastID", "processed", "updatedAt")
 		VALUES ($1, $2, $3, now())
@@ -270,7 +286,7 @@ func (b *Backfill) persistProgress(ctx context.Context, lastID, processed int64)
 		    "processed" = EXCLUDED."processed",
 		    "lastError" = NULL,
 		    "updatedAt" = EXCLUDED."updatedAt"`, quoteIdent(b.stateTable))
-	_, err := b.db.Exec(ctx, sql, b.name, lastID, processed)
+	_, err := tx.Exec(ctx, sql, b.name, lastID, processed)
 	return err
 }
 
@@ -290,15 +306,14 @@ func (b *Backfill) persistComplete(ctx context.Context, lastID, processed int64)
 }
 
 // persistError records a failure without flipping the job to a
-// terminal state — the operator decides whether to retry.
+// terminal state. A commit error can have an unknown outcome, so
+// never overwrite an existing checkpoint with the previous cursor.
 func (b *Backfill) persistError(ctx context.Context, lastID, processed int64, fail error) error {
 	sql := fmt.Sprintf(`
 		INSERT INTO %s ("name", "lastID", "processed", "lastError", "updatedAt")
 		VALUES ($1, $2, $3, $4, now())
 		ON CONFLICT ("name") DO UPDATE
-		SET "lastID" = EXCLUDED."lastID",
-		    "processed" = EXCLUDED."processed",
-		    "lastError" = EXCLUDED."lastError",
+		SET "lastError" = EXCLUDED."lastError",
 		    "updatedAt" = EXCLUDED."updatedAt"`, quoteIdent(b.stateTable))
 	_, err := b.db.Exec(ctx, sql, b.name, lastID, processed, fail.Error())
 	return err

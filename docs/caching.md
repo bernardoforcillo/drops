@@ -212,3 +212,16 @@ scoped. It is the call to make when in doubt.
   declare `TableTopic`, so they are evicted by every row change, and
   the cache never warms. A materialised view refreshed on a schedule
   is the better tool.
+
+## In-process eviction
+
+With a positive `MaxEntries`, `cache/memory` evicts in insertion order.
+Reads and overwrites of live keys keep their place. Each live key has a
+linked list node so deletion can unlink it directly. With no limit the
+cache skips the queue entirely. Set `SweepEvery` to reclaim expired keys
+even when nobody reads them, and call `Close` to stop the janitor.
+
+A sweep scans the map once under the write lock. For large caches, measure
+the pause with a representative key count. Run the local microbenchmarks
+with `go test ./cache/memory -run '^$' -bench 'Benchmark(Sweep|Churn)$' -benchmem`.
+Sweep excludes setup. Churn measures a set and delete with 9,999 other keys.

@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/bernardoforcillo/drops"
@@ -87,9 +88,14 @@ func (db *DB) Ping(ctx context.Context) error {
 // Tx handle. Most callers should prefer InTx for automatic commit/
 // rollback and full hook coverage.
 func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
+	return db.BeginTx(ctx, sql.TxOptions{})
+}
+
+// BeginTx is Begin with explicit SQL transaction options.
+func (db *DB) BeginTx(ctx context.Context, opts sql.TxOptions) (*DB, drops.Tx, error) {
 	drvCtx, waited := db.armConnWait(ctx)
 	start := time.Now()
-	tx, err := db.drv.Begin(drvCtx)
+	tx, err := drops.BeginTx(drvCtx, db.drv, opts)
 	bev := drops.QueryEvent{Kind: "begin", Duration: time.Since(start), Err: err}
 	bev.WaitDuration, bev.WaitKnown = waited()
 	db.emit(ctx, bev)
@@ -153,8 +159,24 @@ func (db *DB) bind(tx drops.Tx) *DB {
 // with it, and with a failure to establish it aborting rather than
 // falling back to the pool's own user.
 func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
+	return db.InTxWith(ctx, drops.TxOptions{}, fn)
+}
+
+// Savepoint runs a nested scope on a transaction-bound DB. An error
+// rolls back only this scope. Propagate it to abort the outer transaction.
+func (db *DB) Savepoint(ctx context.Context, fn func(*DB) error) error {
+	return drops.Savepoint(ctx, db.drv, func() error { return fn(db) })
+}
+
+// InTxWith applies SQL options on every attempt and runs AfterCommit once
+// after the outer transaction succeeds.
+func (db *DB) InTxWith(ctx context.Context, opts drops.TxOptions, fn func(*DB) error) error {
+	return opts.Run(db.drv, func(o sql.TxOptions) error { return db.runTx(ctx, o, fn) })
+}
+
+func (db *DB) runTx(ctx context.Context, opts sql.TxOptions, fn func(*DB) error) error {
 	if db.retry == nil {
-		return db.inTxOnce(ctx, fn)
+		return db.inTxOnce(ctx, opts, fn)
 	}
 	policy := *db.retry
 	var lastErr error
@@ -164,7 +186,7 @@ func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
 				return cerr
 			}
 		}
-		err := db.inTxOnce(ctx, fn)
+		err := db.inTxOnce(ctx, opts, fn)
 		if err == nil {
 			return nil
 		}
@@ -182,42 +204,34 @@ func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
 
 // inTxOnce runs fn inside a single transaction without any retry
 // logic. Used by InTx — extracted so the retry loop stays readable.
-func (db *DB) inTxOnce(ctx context.Context, fn func(*DB) error) (err error) {
-	drvCtx, waited := db.armConnWait(ctx)
-	bstart := time.Now()
-	tx, berr := db.drv.Begin(drvCtx)
-	bev := drops.QueryEvent{Kind: "begin", Duration: time.Since(bstart), Err: berr}
-	bev.WaitDuration, bev.WaitKnown = waited()
-	db.emit(ctx, bev)
-	if berr != nil {
-		return berr
+func (db *DB) inTxOnce(ctx context.Context, opts sql.TxOptions, fn func(*DB) error) (err error) {
+	inner, tx, err := db.BeginTx(ctx, opts)
+	if err != nil {
+		return err
 	}
-	inner := db.bind(tx)
-	rollback := func() error {
+	rollback := func() {
 		rctx, cancel := rollbackCtx(ctx)
 		defer cancel()
 		rstart := time.Now()
 		rerr := tx.Rollback(rctx)
 		db.emit(rctx, drops.QueryEvent{Kind: "rollback", Duration: time.Since(rstart), Err: rerr})
-		return rerr
 	}
+	finished := false
 	defer func() {
-		if p := recover(); p != nil {
-			_ = rollback()
-			panic(p)
-		}
-		if err != nil {
-			_ = rollback()
-			return
-		}
-		cstart := time.Now()
-		cerr := tx.Commit(ctx)
-		db.emit(ctx, drops.QueryEvent{Kind: "commit", Duration: time.Since(cstart), Err: cerr})
-		if cerr != nil {
-			err = cerr
+		if !finished {
+			rollback()
 		}
 	}()
-	err = fn(inner)
+	if err := fn(inner); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	finished = true
+	start := time.Now()
+	err = tx.Commit(ctx)
+	db.emit(ctx, drops.QueryEvent{Kind: "commit", Duration: time.Since(start), Err: err})
 	return err
 }
 

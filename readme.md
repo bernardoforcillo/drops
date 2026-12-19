@@ -23,6 +23,11 @@ your database. Plug in `database/sql`, `pgx`, or your own pool by
 implementing four methods. The SQL core has **zero dependencies**; CI
 asserts it.
 
+[Upgrade to v0.8.0](docs/README.md#upgrading-to-080) · [Changelog](changelog.md)
+
+[Plugins and background jobs](docs/jobs.md) includes a [runnable example](examples/jobs/main.go) with typed handlers, retries and a worker pool.
+[Events and object storage](docs/events-storage.md) shows how to publish a report through a queue and read it from a subscriber.
+
 ## Status
 
 Pre-1.0, and the API can still move. Six dialects ship today:
@@ -37,7 +42,7 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   `Delete` / `Exists` / `TTL` / `Ping` / `Close` plus a `MultiCache`
   batch extension). Sentinel errors (`ErrNotFound`, `ErrClosed`,
   `ErrInvalidKey`).
-- **`drops/cache/memory`** — in-process LRU-ish backend with TTL,
+- **`drops/cache/memory`** — in-process FIFO backend with TTL,
   optional janitor goroutine, FIFO eviction on `MaxEntries`. Zero
   deps; ideal for tests and the local tier of a two-level cache.
 - **`drops/cache/redis`** — Redis backend with a minimal RESP2 client
@@ -772,7 +777,9 @@ db.InTx(ctx, func(tx *pg.DB) error {
 ```
 
 Or take an explicit handle with `db.Begin(ctx)` and call `Commit` /
-`Rollback` yourself.
+`Rollback` yourself. Use `InTxWith` for isolation, read-only mode or an
+`AfterCommit` callback. Use `tx.Savepoint` for partial rollback.
+See [transaction options and savepoints](docs/operations.md#transaction-options-and-savepoints).
 
 ### Relations
 
@@ -1957,9 +1964,6 @@ list, and each line says what it costs you.
   database — `pg.TestTx` and `pg.NewFactory` both connect, and the
   pure-Go SQLite driver lives in `integration/go.mod` where a user's
   build cannot reach it.
-- No isolation level, read-only transaction or savepoint in the
-  `Driver` interface, so `pg/retry.go` documents behaviour under
-  `SERIALIZABLE` that the API cannot ask for.
 - MySQL relations are declaration-only — no eager loading — and it has
   no saga, audit, tenancy, authz or cache. SQLite has sentinel errors
   but no driver-error classifier, where pg and MySQL have one.

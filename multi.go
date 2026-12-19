@@ -199,7 +199,15 @@ func (m *Multi) Exec(ctx context.Context, d Driver) (Results, error) {
 // what [Multi.Exec] is built from, and the way to nest a Multi inside a
 // larger transaction or inside a dialect's retry loop.
 func (m *Multi) ExecIn(ctx context.Context, tx Tx) (Results, error) {
-	res := Results{}
+	if len(m.steps) == 0 {
+		return Results{}, nil
+	}
+	// Build the index once, before exposing a snapshot. Later steps only
+	// write new slice slots, never an earlier slot or the shared map.
+	res := Results{index: make(map[string]int, len(m.steps)), items: make([]stepValue, 0, len(m.steps))}
+	for i, s := range m.steps {
+		res.index[s.name] = i
+	}
 	for i, s := range m.steps {
 		v, err := s.fn(ctx, tx, res)
 		if err != nil {
@@ -210,7 +218,7 @@ func (m *Multi) ExecIn(ctx context.Context, tx Tx) (Results, error) {
 				Completed:     res,
 			}
 		}
-		res = res.with(s.name, v)
+		res.items = append(res.items, stepValue{name: s.name, value: v})
 	}
 	return res, nil
 }
@@ -221,51 +229,42 @@ func (m *Multi) ExecIn(ctx context.Context, tx Tx) (Results, error) {
 // Read a value out with [StepResult], which types it; [Results.Get]
 // is the untyped escape hatch.
 type Results struct {
-	order []string
-	vals  map[string]any
+	index map[string]int
+	items []stepValue
 }
 
-// with returns a copy of r carrying one more entry, leaving r itself
-// untouched. Copying rather than appending in place is what makes the
-// Results a step was handed a stable snapshot of the world before it,
-// and what makes MultiError.Completed still mean "the steps that had
-// succeeded" long after the Multi returned.
-func (r Results) with(name string, v any) Results {
-	out := Results{
-		order: make([]string, len(r.order), len(r.order)+1),
-		vals:  make(map[string]any, len(r.vals)+1),
-	}
-	copy(out.order, r.order)
-	for k, val := range r.vals {
-		out.vals[k] = val
-	}
-	out.order = append(out.order, name)
-	out.vals[name] = v
-	return out
+type stepValue struct {
+	name  string
+	value any
 }
 
 // Get returns the value a step returned, and ok=false when no step of
 // that name has run.
 func (r Results) Get(name string) (any, bool) {
-	v, ok := r.vals[name]
-	return v, ok
+	i, ok := r.index[name]
+	if !ok || i >= len(r.items) {
+		return nil, false
+	}
+	return r.items[i].value, true
 }
 
 // Has reports whether the named step ran successfully.
 func (r Results) Has(name string) bool {
-	_, ok := r.vals[name]
+	_, ok := r.Get(name)
 	return ok
 }
 
 // Names returns the names of the steps that ran, in execution order.
 func (r Results) Names() []string {
-	out := make([]string, len(r.order))
-	copy(out, r.order)
+	out := make([]string, len(r.items))
+	for i, item := range r.items {
+		out[i] = item.name
+	}
 	return out
 }
 
 // Len returns how many steps ran.
-func (r Results) Len() int { return len(r.order) }
+func (r Results) Len() int { return len(r.items) }
 
 // ErrNoSuchStep is returned by [StepResult] when no step of that name
 // has run — either because the Multi has no such step, or because it
@@ -289,7 +288,7 @@ var ErrStepResultType = errors.New("drops: step result has a different type")
 // no error.
 func StepResult[T any](r Results, name string) (T, error) {
 	var zero T
-	v, ok := r.vals[name]
+	v, ok := r.Get(name)
 	if !ok {
 		return zero, fmt.Errorf("%w: %q", ErrNoSuchStep, name)
 	}

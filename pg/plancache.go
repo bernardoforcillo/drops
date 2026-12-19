@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/bernardoforcillo/drops"
 )
@@ -132,4 +133,8 @@ func DiscardPlans(ctx context.Context, db *DB) error {
 func DiscardAll(ctx context.Context, db *DB) error {
 	_, err := db.Exec(ctx, "DISCARD ALL")
 	return err
+}
+
+func (d *planCacheDriver) BeginTx(ctx context.Context, opts sql.TxOptions) (drops.Tx, error) {
+	return drops.BeginTx(ctx, d.Driver, opts)
 }

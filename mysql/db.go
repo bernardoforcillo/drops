@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/bernardoforcillo/drops"
@@ -69,13 +70,21 @@ func (db *DB) Ping(ctx context.Context) error {
 // Begin opens a transaction, returning a DB bound to it and the raw
 // Tx. Prefer InTx, which handles commit and rollback.
 func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
+	return db.BeginTx(ctx, sql.TxOptions{})
+}
+
+// BeginTx is Begin with explicit SQL transaction options.
+func (db *DB) BeginTx(ctx context.Context, opts sql.TxOptions) (*DB, drops.Tx, error) {
 	start := time.Now()
-	tx, err := db.drv.Begin(ctx)
+	tx, err := drops.BeginTx(ctx, db.drv, opts)
 	db.emit(ctx, drops.QueryEvent{Kind: "begin", Duration: time.Since(start), Err: err})
 	if err != nil {
 		return nil, nil, err
 	}
-	return &DB{drv: tx, hook: db.hook}, tx, nil
+	inner := *db
+	inner.drv = tx
+	inner.retry = nil
+	return &inner, tx, nil
 }
 
 // InTx runs fn in a transaction, committing on nil and rolling back
@@ -87,8 +96,24 @@ func (db *DB) Begin(ctx context.Context) (*DB, drops.Tx, error) {
 // transaction back and re-runs fn in a fresh one. See RetryPolicy for
 // what that demands of fn.
 func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
+	return db.InTxWith(ctx, drops.TxOptions{}, fn)
+}
+
+// Savepoint runs a nested scope on a transaction-bound DB. An error
+// rolls back only this scope. Propagate it to abort the outer transaction.
+func (db *DB) Savepoint(ctx context.Context, fn func(*DB) error) error {
+	return drops.Savepoint(ctx, db.drv, func() error { return fn(db) })
+}
+
+// InTxWith applies SQL options on every attempt and runs AfterCommit once
+// after the outer transaction succeeds.
+func (db *DB) InTxWith(ctx context.Context, opts drops.TxOptions, fn func(*DB) error) error {
+	return opts.Run(db.drv, func(o sql.TxOptions) error { return db.runTx(ctx, o, fn) })
+}
+
+func (db *DB) runTx(ctx context.Context, opts sql.TxOptions, fn func(*DB) error) error {
 	if db.retry == nil {
-		return db.inTxOnce(ctx, fn)
+		return db.inTxOnce(ctx, opts, fn)
 	}
 	policy := *db.retry
 	var lastErr error
@@ -98,7 +123,7 @@ func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
 				return cerr
 			}
 		}
-		err := db.inTxOnce(ctx, fn)
+		err := db.inTxOnce(ctx, opts, fn)
 		if err == nil {
 			return nil
 		}
@@ -117,8 +142,8 @@ func (db *DB) InTx(ctx context.Context, fn func(*DB) error) error {
 // inTxOnce runs fn inside a single transaction, without any retry.
 // Rollback uses a detached context with a short timeout so a cancelled
 // caller cannot leave the transaction open.
-func (db *DB) inTxOnce(ctx context.Context, fn func(*DB) error) (err error) {
-	txDB, tx, err := db.Begin(ctx)
+func (db *DB) inTxOnce(ctx context.Context, opts sql.TxOptions, fn func(*DB) error) (err error) {
+	txDB, tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -137,6 +162,9 @@ func (db *DB) inTxOnce(ctx context.Context, fn func(*DB) error) (err error) {
 		}
 	}()
 	if err := fn(txDB); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	start := time.Now()

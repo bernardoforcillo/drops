@@ -41,19 +41,19 @@ type Options struct {
 
 // Cache is the in-memory implementation of cache.Cache.
 type Cache struct {
-	mu       sync.RWMutex
-	entries  map[string]entry
-	order    []string // insertion order, used for FIFO eviction
-	opts     Options
-	stopOnce sync.Once
-	stop     chan struct{}
-	closed   bool
+	mu                sync.RWMutex
+	entries           map[string]entry
+	head, tail, spare *node // populated only for bounded caches
+	opts              Options
+	stopOnce          sync.Once
+	stop              chan struct{}
+	closed            bool
 }
 
 type entry struct {
-	value      []byte
-	expiresAt  time.Time // zero = no expiry
-	insertedAt time.Time
+	value     []byte
+	expiresAt time.Time // zero = no expiry
+	position  *node
 }
 
 // New returns a memory-backed cache. The janitor (if enabled) is
@@ -99,9 +99,8 @@ func (c *Cache) sweep() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for k, e := range c.entries {
-		if !e.expiresAt.IsZero() && now.After(e.expiresAt) {
-			delete(c.entries, k)
-			c.removeFromOrder(k)
+		if e.expired(now) {
+			c.remove(k, e)
 		}
 	}
 }
@@ -120,12 +119,11 @@ func (c *Cache) Get(ctx context.Context, key string) (_ []byte, err error) {
 	if !ok {
 		return nil, cache.ErrNotFound
 	}
-	if c.expired(e) {
+	if e.expired(start) {
 		// Lazy eviction.
 		c.mu.Lock()
-		if cur, ok := c.entries[key]; ok && c.expired(cur) {
-			delete(c.entries, key)
-			c.removeFromOrder(key)
+		if cur, ok := c.entries[key]; ok && cur.expired(start) {
+			c.remove(key, cur)
 		}
 		c.mu.Unlock()
 		return nil, cache.ErrNotFound
@@ -147,7 +145,7 @@ func (c *Cache) Set(ctx context.Context, key string, value []byte, ttl time.Dura
 	now := c.opts.Clock()
 	stored := make([]byte, len(value))
 	copy(stored, value)
-	e := entry{value: stored, insertedAt: now}
+	e := entry{value: stored}
 	if ttl > 0 {
 		e.expiresAt = now.Add(ttl)
 	}
@@ -160,11 +158,7 @@ func (c *Cache) Set(ctx context.Context, key string, value []byte, ttl time.Dura
 	if c.closed {
 		return cache.ErrClosed
 	}
-	_, existed := c.entries[key]
-	c.entries[key] = e
-	if !existed {
-		c.order = append(c.order, key)
-	}
+	c.store(key, e)
 	c.evictIfNeeded()
 	return nil
 }
@@ -180,9 +174,8 @@ func (c *Cache) Delete(ctx context.Context, keys ...string) (n int, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, k := range keys {
-		if _, ok := c.entries[k]; ok {
-			delete(c.entries, k)
-			c.removeFromOrder(k)
+		if e, ok := c.entries[k]; ok {
+			c.remove(k, e)
 			n++
 		}
 	}
@@ -200,7 +193,7 @@ func (c *Cache) Exists(ctx context.Context, key string) (_ bool, err error) {
 	c.mu.RLock()
 	e, ok := c.entries[key]
 	c.mu.RUnlock()
-	if !ok || c.expired(e) {
+	if !ok || e.expired(start) {
 		return false, nil
 	}
 	return true, nil
@@ -218,7 +211,7 @@ func (c *Cache) TTL(ctx context.Context, key string) (_ time.Duration, err error
 	c.mu.RLock()
 	e, ok := c.entries[key]
 	c.mu.RUnlock()
-	if !ok || c.expired(e) {
+	if !ok || e.expired(start) {
 		return 0, cache.ErrNotFound
 	}
 	if e.expiresAt.IsZero() {
@@ -226,7 +219,7 @@ func (c *Cache) TTL(ctx context.Context, key string) (_ time.Duration, err error
 	}
 	// Use the configured clock rather than time.Until so tests with a
 	// virtual clock report deterministic TTLs.
-	return e.expiresAt.Sub(c.opts.Clock()), nil
+	return e.expiresAt.Sub(start), nil
 }
 
 // Ping is a no-op for the in-memory cache (always healthy unless closed).
@@ -251,7 +244,7 @@ func (c *Cache) GetMulti(ctx context.Context, keys ...string) (_ map[string][]by
 	c.mu.RLock()
 	for _, k := range keys {
 		e, ok := c.entries[k]
-		if !ok || c.expired(e) {
+		if !ok || e.expired(start) {
 			continue
 		}
 		v := make([]byte, len(e.value))
@@ -284,15 +277,11 @@ func (c *Cache) SetMulti(ctx context.Context, items map[string][]byte, ttl time.
 	for k, v := range items {
 		stored := make([]byte, len(v))
 		copy(stored, v)
-		e := entry{value: stored, insertedAt: now}
+		e := entry{value: stored}
 		if ttl > 0 {
 			e.expiresAt = now.Add(ttl)
 		}
-		_, existed := c.entries[k]
-		c.entries[k] = e
-		if !existed {
-			c.order = append(c.order, k)
-		}
+		c.store(k, e)
 	}
 	c.evictIfNeeded()
 	return nil
@@ -305,7 +294,7 @@ func (c *Cache) Close() error {
 		c.mu.Lock()
 		c.closed = true
 		c.entries = nil
-		c.order = nil
+		c.head, c.tail, c.spare = nil, nil, nil
 		c.mu.Unlock()
 	})
 	return nil
@@ -336,30 +325,66 @@ func (c *Cache) isClosed() bool {
 	return c.closed
 }
 
-func (c *Cache) expired(e entry) bool {
-	if e.expiresAt.IsZero() {
-		return false
-	}
-	return c.opts.Clock().After(e.expiresAt)
+func (e entry) expired(now time.Time) bool {
+	return !e.expiresAt.IsZero() && !now.Before(e.expiresAt)
 }
 
-func (c *Cache) removeFromOrder(key string) {
-	for i, k := range c.order {
-		if k == key {
-			c.order = append(c.order[:i], c.order[i+1:]...)
-			return
+// Bounded caches link keys in insertion order. Each entry points directly
+// to its node, so a bulk expiration never searches or shifts a slice.
+type node struct {
+	key        string
+	prev, next *node
+}
+
+// store, remove and evictIfNeeded require the write lock.
+func (c *Cache) store(key string, e entry) {
+	if c.opts.MaxEntries > 0 {
+		e.position = c.entries[key].position
+		if e.position == nil {
+			n := c.spare
+			if n == nil {
+				n = &node{}
+			} else {
+				c.spare = nil
+			}
+			n.key, n.prev = key, c.tail
+			if c.tail == nil {
+				c.head = n
+			} else {
+				c.tail.next = n
+			}
+			c.tail = n
+			e.position = n
 		}
 	}
+	c.entries[key] = e
+}
+
+func (c *Cache) remove(key string, e entry) {
+	delete(c.entries, key)
+	n := e.position
+	if n == nil {
+		return
+	}
+	if n.prev == nil {
+		c.head = n.next
+	} else {
+		n.prev.next = n.next
+	}
+	if n.next == nil {
+		c.tail = n.prev
+	} else {
+		n.next.prev = n.prev
+	}
+	// Keep at most one empty node for the next insertion under churn.
+	*n = node{}
+	c.spare = n
 }
 
 func (c *Cache) evictIfNeeded() {
-	if c.opts.MaxEntries <= 0 {
-		return
-	}
-	for len(c.entries) > c.opts.MaxEntries && len(c.order) > 0 {
-		victim := c.order[0]
-		c.order = c.order[1:]
-		delete(c.entries, victim)
+	for c.head != nil && len(c.entries) > c.opts.MaxEntries {
+		key := c.head.key
+		c.remove(key, c.entries[key])
 	}
 }
 

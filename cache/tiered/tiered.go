@@ -119,20 +119,7 @@ func (c *Cache) Get(ctx context.Context, key string) (_ []byte, err error) {
 	start := c.clock()
 	defer c.emit(ctx, "cache.get", start, &err)
 
-	v, err := c.l1.Get(ctx, key)
-	if err == nil {
-		return v, nil
-	}
-	if !errors.Is(err, cache.ErrNotFound) {
-		return nil, err
-	}
-	// L1 miss → consult L2.
-	v, err = c.l2.Get(ctx, key)
-	if err != nil {
-		return nil, err // includes ErrNotFound
-	}
-	c.backfill(ctx, key, v)
-	return v, nil
+	return c.get(ctx, key)
 }
 
 // Set writes value into both tiers. L2 gets the full ttl; L1 gets the
@@ -270,7 +257,7 @@ func (c *Cache) SetMulti(ctx context.Context, items map[string][]byte, ttl time.
 }
 
 // Loader produces the authoritative value for a key on a full cache miss.
-type Loader func(ctx context.Context) ([]byte, error)
+type Loader = cache.Loader
 
 // GetOrLoad returns key's cached value, or — on a full miss — calls load
 // exactly once (even under concurrent callers for the same key, via
@@ -325,19 +312,66 @@ func (c *Cache) GetOrLoad(ctx context.Context, key string, ttl time.Duration, lo
 // get / set are the hook-free primitives GetOrLoad composes so it doesn't
 // double-emit the per-op events.
 func (c *Cache) get(ctx context.Context, key string) ([]byte, error) {
-	v, err := c.l1.Get(ctx, key)
-	if err == nil {
-		return v, nil
+	value, _, err := c.lookup(ctx, key, false)
+	return value, err
+}
+
+// GetWithTTL returns the lifetime of the copy that served the read.
+// Nested caches can therefore promote a disk hit without querying the origin.
+func (c *Cache) GetWithTTL(ctx context.Context, key string) (_ []byte, _ time.Duration, err error) {
+	start := c.clock()
+	defer c.emit(ctx, "cache.get", start, &err)
+	return c.lookup(ctx, key, true)
+}
+
+func (c *Cache) lookup(ctx context.Context, key string, wantTTL bool) ([]byte, time.Duration, error) {
+	if wantTTL {
+		value, remaining, err := readWithTTL(ctx, c.l1, key)
+		if !errors.Is(err, cache.ErrNotFound) {
+			return value, remaining, err
+		}
+	} else {
+		v, err := c.l1.Get(ctx, key)
+		if err == nil {
+			return v, 0, nil
+		}
+		if !errors.Is(err, cache.ErrNotFound) {
+			return nil, 0, err
+		}
 	}
-	if !errors.Is(err, cache.ErrNotFound) {
-		return nil, err
+	if _, ok := c.l2.(ttlReader); wantTTL || ok {
+		value, remaining, err := readWithTTL(ctx, c.l2, key)
+		if err == nil {
+			ttl := c.l1TTLFor(max(0, remaining))
+			_ = c.l1.Set(ctx, key, value, ttl)
+			if ttl > 0 {
+				remaining = ttl
+			}
+		}
+		return value, remaining, err
 	}
-	v, err = c.l2.Get(ctx, key)
+	v, err := c.l2.Get(ctx, key)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	c.backfill(ctx, key, v)
-	return v, nil
+	return v, 0, nil
+}
+
+type ttlReader interface {
+	GetWithTTL(context.Context, string) ([]byte, time.Duration, error)
+}
+
+func readWithTTL(ctx context.Context, source cache.Cache, key string) ([]byte, time.Duration, error) {
+	if reader, ok := source.(ttlReader); ok {
+		return reader.GetWithTTL(ctx, key)
+	}
+	value, err := source.Get(ctx, key)
+	if err != nil {
+		return nil, 0, err
+	}
+	ttl, err := source.TTL(ctx, key)
+	return value, ttl, err
 }
 
 func (c *Cache) set(ctx context.Context, key string, value []byte, ttl time.Duration) error {

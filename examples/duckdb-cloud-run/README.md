@@ -9,7 +9,7 @@ database. A GET before the first write returns zero.
 Run from the repository root with Docker and a Linux amd64 builder.
 
 ```sh
-docker build --platform linux/amd64 -f examples/duckdb-cloud-run/Dockerfile -t drops-events .
+docker build --load --platform linux/amd64 -f examples/duckdb-cloud-run/Dockerfile -t drops-events .
 ```
 
 The build runs the HTTP test with real DuckDB and an in-process GCS JSON API
@@ -42,7 +42,7 @@ gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" \
   --member="serviceAccount:$SA" --role=roles/storage.objectUser
 gcloud artifacts repositories create drops --repository-format=docker --location="$REGION"
 gcloud auth configure-docker "$REGION-docker.pkg.dev"
-docker build --platform linux/amd64 -f examples/duckdb-cloud-run/Dockerfile -t "$IMAGE" .
+docker build --load --platform linux/amd64 -f examples/duckdb-cloud-run/Dockerfile -t "$IMAGE" .
 docker push "$IMAGE"
 gcloud run deploy "$SERVICE" --image="$IMAGE" --region="$REGION" \
   --service-account="$SA" --set-env-vars="BUCKET=$BUCKET,DB_KEY=db/events.duckdb" \

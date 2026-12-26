@@ -5,6 +5,8 @@
 !cache/**
 !duckdb/
 !duckdb/**
+!internal/
+!internal/**
 !stdlib/
 !stdlib/**
 !storage/

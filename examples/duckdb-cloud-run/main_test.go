@@ -41,6 +41,7 @@ func (b *bucketFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.downloads++
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("X-Goog-Generation", strconv.Itoa(b.generation))
+			w.Header().Set("Content-Length", strconv.Itoa(len(b.data)))
 			_, _ = w.Write(b.data)
 			return
 		}

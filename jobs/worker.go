@@ -117,7 +117,8 @@ func (w Worker) Step(ctx context.Context) (bool, error) {
 			stop()
 			if err != nil {
 				cancel()
-				<-result
+				// Wait for the canceled handler. The renewal failure determines the outcome.
+				_ = <-result
 				return true, fmt.Errorf("jobs: renew %s: %w", j.ID, err)
 			}
 		case failure := <-result:

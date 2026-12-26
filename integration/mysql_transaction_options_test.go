@@ -50,7 +50,7 @@ func TestTxOptionsMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count, sum int
-	if err := raw.QueryRow("SELECT COUNT(*),SUM(id) FROM tx_scope").Scan(&count, &sum); err != nil || count != 1 || sum != 1 {
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*),SUM(id) FROM tx_scope").Scan(&count, &sum); err != nil || count != 1 || sum != 1 {
 		t.Fatal(err, count, sum)
 	}
 }

@@ -35,7 +35,9 @@ func TestR2(t *testing.T) {
 			typ = r.Header.Get("Content-Type")
 		case "GET":
 			w.Header().Set("Content-Type", typ)
-			w.Write(body)
+			if _, err := w.Write(body); err != nil {
+				t.Error(err)
+			}
 			return
 		case "DELETE":
 			typ = ""

@@ -1,5 +1,72 @@
 # Caching, and knowing when to stop
 
+## Composing a cache for any dialect
+
+Use memory alone for the cheapest setup. Add disk with storage.OpenFiles
+or a shared bucket through the Go Cloud adapter. Both implement storage.Store,
+so objectstore.New can turn either into a cache. Nest tiered.New to add
+more layers. A miss at every layer runs the query. A hit fills the nearer
+layers. Construct the stack once per service and close it on shutdown.
+
+```go
+// Imports: drops/cache, drops/cache/memory, drops/cache/objectstore,
+// drops/cache/tiered, drops/storage and time.
+func resultsCache(dir string, shared storage.Store) (cache.Cache, error) {
+    var lower cache.Cache
+    if shared != nil {
+        bucket, err := objectstore.New(shared, "cache/results-v1")
+        if err != nil {
+            return nil, err
+        }
+        lower = bucket
+    }
+    if dir != "" {
+        files, err := storage.OpenFiles(dir)
+        if err != nil {
+            return nil, err
+        }
+        disk, err := objectstore.New(files, "results-v1")
+        if err != nil {
+            return nil, err
+        }
+        if lower == nil {
+            lower = disk
+        } else {
+            lower = tiered.New(tiered.Options{L1: disk, L2: lower})
+        }
+    }
+    ram := memory.New(memory.Options{MaxEntries: 256})
+    if lower == nil {
+        return ram, nil
+    }
+    return tiered.New(tiered.Options{L1: ram, L2: lower})
+}
+```
+
+For PostgreSQL, SQLite (including D1) and MySQL, pass the stack to
+WithCache. For any dialect, including DuckDB, ClickHouse and Qdrant,
+wrap a read with cache.LoadJSON. Pass nil to disable caching. This
+example uses an entity query with a JSON-compatible result.
+
+```go
+rows, err := cache.LoadJSON(ctx, stack, key, time.Hour, query.All)
+```
+
+For Qdrant use a callback that calls client.Search(ctx, collection, req).
+Build keys from the database, tenant, access scope, query parameters
+and result version. Include a data revision if writes can race with
+reads. Otherwise delete affected keys after writes. A local hit can
+remain visible on other instances until its TTL expires. Cache errors
+are returned to the caller. LoadJSON requires JSON round trips to
+preserve the result, including any numeric types.
+
+Object-store expiry is logical. Use a disposable directory with a size
+limit and configure a lifecycle rule for the bucket prefix. Keep cached
+results separate from the DuckDB database. Cloud Run's writable disk
+uses RAM and disappears with the instance. For small results start
+with RAM only. Add shared storage when repeated cold starts justify
+the extra operations. The snapshot cache in duckdbgcs is independent.
+
 A read-through cache on an entity is four lines:
 
 ```go

@@ -125,7 +125,11 @@ func TestWorkerPluginShutdown(t *testing.T) {
 	if err := app.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer app.Stop(ctx)
+	defer func() {
+		if err := app.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
 	for i := 0; i < 2; i++ {
 		select {
 		case <-started:

@@ -120,7 +120,7 @@ func TestSQLiteNestedSavepoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count, sum int
-	if err := raw.QueryRow("SELECT count(*),sum(id) FROM test").Scan(&count, &sum); err != nil || count != 2 || sum != 5 {
+	if err := raw.QueryRowContext(ctx, "SELECT count(*),sum(id) FROM test").Scan(&count, &sum); err != nil || count != 2 || sum != 5 {
 		t.Fatal(err, count, sum)
 	}
 }

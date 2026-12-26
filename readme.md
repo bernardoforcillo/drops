@@ -53,6 +53,9 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   ASCII protocol (get / set / delete, native multi-key get) over a
   bounded connection pool, with `TTL` via the meta-get command
   (`mg`, Memcached 1.6+). Zero deps; `MultiCache`, `KeyPrefix`, `Hook`.
+- **`drops/cache/objectstore`** — a disk or bucket cache over any
+  `storage.Store`. Use `cache.LoadJSON` for JSON-compatible results
+  from any dialect. See [composing a cache](docs/caching.md).
 - **`drops/cache/tiered`** — two-level L1 + L2 read-through /
   write-through cache composing any two `cache.Cache` backends (e.g.
   memory in front of redis). Backfills L1 on L2 hits, caps local
@@ -105,7 +108,9 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   the analytics-aggregate library (`uniq`, `uniqExact`, `quantile`,
   `argMax`, `groupArray`, `quantileTiming`, …).
 
-- **`drops/duckdb`** — DuckDB, in-process and analytical. Typed
+- **`drops/duckdb`** — DuckDB, in-process and analytical. See the
+  [Cloud Run example](examples/duckdb-cloud-run/README.md) for a GCS
+  snapshot with optional RAM and disk caching. Typed
   tables over DuckDB's own types (`HugeInt`, the unsigned integers,
   `Decimal`, `TimestampTZ`, `UUID`, `JSON`, `Enum`), sequences for
   auto-assigned keys, SELECT with `QUALIFY`, `GROUP BY ALL`, window

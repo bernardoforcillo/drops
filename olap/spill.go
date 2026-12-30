@@ -12,8 +12,17 @@ type ranked[K comparable, A any] struct {
 	Ordinal int
 }
 
+// retained caches the charge of a live entry, so an update only sizes the new
+// state.
+type retained[K comparable, A any] struct {
+	entry ranked[K, A]
+	size  int64
+}
+
 func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []Stream[T]) (result []Group[K, A], err error) {
-	groups := make(map[K]ranked[K, A])
+	positions := make(map[K]int)
+	var groups slab[retained[K, A]]
+	sizes := newSizer[ranked[K, A]](op)
 	var disk *workspace
 	var blocks blockSet
 	count := 0
@@ -35,12 +44,19 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 		}
 		key := p.Key(row)
 		if disk != nil && p.BlockSpill {
-			return appendGroup(&blocks, disk, groupBlock[T, K, A]{Key: key, Ordinal: int(op.stats.InputRows), Row: &row})
+			saved := row // keep row off the heap on the in-memory path
+			return appendGroup(&blocks, disk, groupBlock[T, K, A]{Key: key, Ordinal: int(op.stats.InputRows), Row: &saved})
 		}
-		entry, exists := groups[key]
-		var previous int64
+		var live *retained[K, A]
 		var location chain
-		if disk != nil {
+		var exists bool
+		if disk == nil {
+			var index int
+			if index, exists = positions[key]; exists {
+				live = groups.at(index)
+			}
+		} else {
+			live = new(retained[K, A])
 			var err error
 			location, err = lookup(disk, key, true)
 			if err != nil {
@@ -52,31 +68,32 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 				if err != nil {
 					return err
 				}
-				if err := json.Unmarshal(data, &entry); err != nil {
+				if err := json.Unmarshal(data, &live.entry); err != nil {
 					return err
 				}
-				if entry.Group.Key != key {
+				if live.entry.Group.Key != key {
 					return ErrSpillValue
 				}
-			}
-		} else if exists {
-			var err error
-			previous, err = measure(op, entry)
-			if err != nil {
-				return err
 			}
 		}
 		if !exists {
 			if p.MaxGroups > 0 && count >= p.MaxGroups {
 				return ErrGroupLimit
 			}
-			entry = ranked[K, A]{Group: Group[K, A]{Key: key}, Ordinal: count}
+			entry := ranked[K, A]{Group: Group[K, A]{Key: key}, Ordinal: count}
 			count++
+			if disk == nil {
+				index := groups.push(retained[K, A]{entry: entry})
+				positions[key] = index
+				live = groups.at(index)
+			} else {
+				live.entry = entry
+			}
 		}
-		if err := p.Add(&entry.Group.Value, row); err != nil {
+		if err := p.Add(&live.entry.Group.Value, row); err != nil {
 			return err
 		}
-		size, err := measure(op, entry)
+		size, err := sizes.measure(live.entry)
 		if err != nil {
 			return err
 		}
@@ -84,11 +101,11 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 			return ErrMemoryBudget
 		}
 		if disk != nil {
-			return saveGroup(location, entry)
+			return saveGroup(location, live.entry)
 		}
-		err = op.retain(size - previous)
+		err = op.retain(size - live.size)
 		if err == nil {
-			groups[key] = entry
+			live.size = size
 			return nil
 		}
 		if !errors.Is(err, ErrMemoryBudget) {
@@ -98,8 +115,8 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 		if err != nil {
 			return err
 		}
-		groups[key] = entry
-		for _, item := range groups {
+		for i := range groups.n {
+			item := &groups.at(i).entry
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -113,11 +130,11 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 			if err != nil {
 				return err
 			}
-			if err := saveGroup(location, item); err != nil {
+			if err := saveGroup(location, *item); err != nil {
 				return err
 			}
 		}
-		groups = nil
+		positions, groups = nil, slab[retained[K, A]]{}
 		return op.retain(-op.held)
 	}
 	if err := consume(ctx, sources, visit); err != nil {
@@ -129,11 +146,8 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 		}
 		return p.readSpill(ctx, disk)
 	}
-	result = make([]Group[K, A], len(groups))
-	for _, entry := range groups {
-		result[entry.Ordinal] = entry.Group
-	}
-	return p.finish(ctx, result)
+	positions = nil // the index is no longer needed while ranking
+	return p.finish(ctx, groups.n, func(i int) *Group[K, A] { return &groups.at(i).entry.Group })
 }
 
 func saveGroup[K comparable, A any](location chain, entry ranked[K, A]) error {
@@ -160,6 +174,7 @@ func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[
 
 func (p Plan[T, K, A]) rank(op *operator, read func(func(ranked[K, A]) error) error) ([]Group[K, A], error) {
 	var best []ranked[K, A]
+	sizes := newSizer[ranked[K, A]](op)
 	compare := func(a, b ranked[K, A]) int {
 		if p.Compare != nil {
 			if order := p.Compare(a.Group, b.Group); order != 0 {
@@ -177,7 +192,7 @@ func (p Plan[T, K, A]) rank(op *operator, read func(func(ranked[K, A]) error) er
 			if index == len(best) {
 				return nil
 			}
-			old, err := charge(best[len(best)-1])
+			old, err := sizes.charge(best[len(best)-1])
 			if err != nil {
 				return err
 			}
@@ -186,7 +201,7 @@ func (p Plan[T, K, A]) rank(op *operator, read func(func(ranked[K, A]) error) er
 			}
 			best = best[:len(best)-1]
 		}
-		size, err := charge(entry)
+		size, err := sizes.charge(entry)
 		if err != nil {
 			return err
 		}

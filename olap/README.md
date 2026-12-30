@@ -44,6 +44,8 @@ Choose accumulator types and overflow and NULL handling in `Add`.
 The right input is indexed by key. Each left row emits one result per
 match, including duplicate matches. A false key flag means NULL. Set
 `LeftOuter: true` to receive unmatched rows with a nil right argument.
+`Project` may retain the right row but must not modify it, because all
+matches of that row share it.
 
 ```go
 type Order struct { CustomerID int64; Cents int64 }
@@ -59,6 +61,31 @@ join := olap.Join[Order, Customer, int64, Sale]{
 sales := join.Stream(olap.FromRows[Order](orders), olap.FromRows[Customer](customers))
 top, err := plan.Run(ctx, sales)
 ```
+
+## Parallel execution
+
+Set `Workers` on the join and the plan to use more cores. Zero and one
+run on the calling goroutine.
+
+```go
+join.Workers = runtime.GOMAXPROCS(0)
+plan.Workers = runtime.GOMAXPROCS(0)
+```
+
+Results and their order are the same for any number of workers. Rows are
+partitioned by key, so an accumulator needs no merge function and sees its
+rows in input order. A single hot key therefore stays on one worker.
+
+`Add`, `Having`, `Compare`, `LeftKey` and `Project` must be safe to call
+concurrently. `Add` is never called concurrently for the same key. Sources,
+`Where`, `Key`, `RightKey` and the stream visitor stay on the calling
+goroutine. A panic in a worker is raised again on that goroutine. A join
+buffers up to 512 probe rows per worker before it emits their matches.
+
+Memory budgets apply to the workers together. Uncharged state stays below
+one sixteenth of the limit. Rows queued between goroutines, up to 3,072
+per worker, are not charged, so allow for them when rows are large. A budget with a spill directory runs on one goroutine. Before Go
+1.24 only string and common integer keys are spread over the workers.
 
 ## Optional budgets
 
@@ -146,6 +173,8 @@ peak memory, run each case in a fresh process and record the operating
 system's peak resident memory. This includes inputs, setup and the
 untimed verification run. The report's peak state covers retained
 operator data only.
+
+`BenchmarkWorkers` runs the complete query with 1 to 16 workers.
 
 From the repository root, run the same join, group and top-10 query
 with no budget, a budget large enough for memory and a budget that

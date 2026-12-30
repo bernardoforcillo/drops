@@ -370,7 +370,7 @@ func (f *FindBuilder) All(ctx context.Context, dest any) error {
 		return nil
 	}
 	elemType := rv.Type().Elem()
-	parentIsPtr := elemType.Kind() == reflect.Ptr
+	parentIsPtr := elemType.Kind() == reflect.Pointer
 	structType := elemType
 	if parentIsPtr {
 		structType = elemType.Elem()
@@ -467,7 +467,7 @@ func (f *FindBuilder) loadOne(
 // ErrNoRows if no row matches.
 func (f *FindBuilder) One(ctx context.Context, dest any) error {
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.Elem().Kind() != reflect.Struct {
+	if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("drops/pg: Find.One needs a pointer to struct, got %T", dest)
 	}
 	sliceType := reflect.SliceOf(rv.Type().Elem())
@@ -536,7 +536,7 @@ func (f *FindBuilder) loadRelation(
 	} else {
 		childElemType = relFieldType
 	}
-	childIsPtr := childElemType.Kind() == reflect.Ptr
+	childIsPtr := childElemType.Kind() == reflect.Pointer
 	childStructType := childElemType
 	if childIsPtr {
 		childStructType = childStructType.Elem()
@@ -678,7 +678,7 @@ func (f *FindBuilder) loadManyToMany(
 			rel.Name, relFieldType.Kind())
 	}
 	childElemType := relFieldType.Elem()
-	childIsPtr := childElemType.Kind() == reflect.Ptr
+	childIsPtr := childElemType.Kind() == reflect.Pointer
 	childStructType := childElemType
 	if childIsPtr {
 		childStructType = childStructType.Elem()
@@ -908,7 +908,7 @@ func collectChildPtrs(parentSlice reflect.Value, parentIsPtr bool, relField []in
 		case reflect.Slice:
 			for j := 0; j < field.Len(); j++ {
 				elem := field.Index(j)
-				if elem.Kind() == reflect.Ptr {
+				if elem.Kind() == reflect.Pointer {
 					if !elem.IsNil() {
 						out = reflect.Append(out, elem)
 					}
@@ -916,7 +916,7 @@ func collectChildPtrs(parentSlice reflect.Value, parentIsPtr bool, relField []in
 					out = reflect.Append(out, elem.Addr())
 				}
 			}
-		case reflect.Ptr:
+		case reflect.Pointer:
 			if !field.IsNil() {
 				out = reflect.Append(out, field)
 			}
@@ -936,7 +936,7 @@ func coerceSlice(src reflect.Value, dstType reflect.Type) reflect.Value {
 	out := reflect.MakeSlice(dstType, src.Len(), src.Len())
 	for i := 0; i < src.Len(); i++ {
 		elem := src.Index(i)
-		if dstType.Elem().Kind() == reflect.Ptr {
+		if dstType.Elem().Kind() == reflect.Pointer {
 			ptr := reflect.New(elem.Type())
 			ptr.Elem().Set(elem)
 			out.Index(i).Set(ptr)

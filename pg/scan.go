@@ -33,7 +33,7 @@ func scanAll(rows drops.Rows, dest any) error {
 	defer rows.Close()
 
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("drops/pg: All requires a non-nil pointer to slice, got %T", dest)
 	}
 	slice := rv.Elem()
@@ -66,7 +66,7 @@ func scanAll(rows drops.Rows, dest any) error {
 		}
 		return rows.Err()
 	}
-	isPtr := elemType.Kind() == reflect.Ptr
+	isPtr := elemType.Kind() == reflect.Pointer
 	structType := elemType
 	if isPtr {
 		structType = elemType.Elem()
@@ -96,7 +96,7 @@ func scanOne(rows drops.Rows, dest any) error {
 	defer rows.Close()
 
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("drops/pg: One requires a non-nil pointer to struct, got %T", dest)
 	}
 	elem := rv.Elem()

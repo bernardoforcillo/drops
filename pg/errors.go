@@ -242,7 +242,7 @@ func columnName(err error) string {
 func errorField(err error, names ...string) string {
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		v := reflect.ValueOf(e)
-		for v.Kind() == reflect.Ptr {
+		for v.Kind() == reflect.Pointer {
 			if v.IsNil() {
 				break
 			}

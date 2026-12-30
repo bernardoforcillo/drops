@@ -6,21 +6,27 @@ compile time, and entity CRUD — across PostgreSQL, MySQL, SQLite,
 ClickHouse and Qdrant, and on Cloudflare D1, Vectorize, Workers AI,
 Workers KV, R2 and Queues.
 
-## Upgrading to 0.9.0
+## Upgrading to 0.10.0
 
-See the [changelog](../changelog.md#090---2026-12-26) for the full list.
+See the [changelog](../changelog.md#0100---2026-12-30) for the full list.
 The core module still requires Go 1.22 and has no external dependencies.
+Existing code needs no changes.
 
 ```sh
-go get github.com/bernardoforcillo/drops@v0.9.0
+go get github.com/bernardoforcillo/drops@v0.10.0
 ```
 
 Install only the optional modules your application imports.
 
 | Module | Minimum Go | Install |
 |---|---|---|
-| [Native PostgreSQL](getting-started.md) | 1.25 | `go get github.com/bernardoforcillo/drops/pgxdriver@v0.9.0` |
-| [Go Cloud](events-storage.md) | 1.26 | `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.9.0` |
+| [Native PostgreSQL](getting-started.md) | 1.25 | `go get github.com/bernardoforcillo/drops/pgxdriver@v0.10.0` |
+| [Go Cloud](events-storage.md) | 1.26 | `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.10.0` |
+| [Iceberg](../adapters/iceberg/README.md) | 1.26.3 | `go get github.com/bernardoforcillo/drops/adapters/iceberg@v0.10.0` |
+
+To aggregate and join query results in Go, see the [OLAP guide](../olap/README.md).
+
+## Upgrading to 0.9.0
 
 For [query results](caching.md#composing-a-cache-for-any-dialect), wrap
 reads with `cache.LoadJSON` and choose a cache backend. Include the tenant,

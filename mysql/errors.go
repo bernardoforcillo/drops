@@ -220,7 +220,7 @@ func serverErrorFields(err error) (uint16, string, bool) {
 
 func reflectErrorFields(err error) (uint16, string, bool) {
 	v := reflect.ValueOf(err)
-	for v.Kind() == reflect.Ptr {
+	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return 0, "", false
 		}

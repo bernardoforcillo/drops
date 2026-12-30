@@ -341,7 +341,7 @@ func encodeCursorValue(v any) (cursorVal, error) {
 		// guard knows how to walk past, and anything else becomes the
 		// value it points at.
 		rv := reflect.ValueOf(v)
-		if rv.Kind() == reflect.Ptr {
+		if rv.Kind() == reflect.Pointer {
 			if rv.IsNil() {
 				return cursorVal{T: cTypeNull, V: json.RawMessage("null")}, nil
 			}

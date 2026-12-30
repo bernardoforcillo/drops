@@ -220,7 +220,7 @@ func NewMorphMap() *MorphMap {
 func RegisterMorph[T any](m *MorphMap, value string, t *Table) *MorphMap {
 	var zero T
 	rt := reflect.TypeOf(zero)
-	for rt.Kind() == reflect.Ptr {
+	for rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
 	m.entries[value] = morphEntry{table: t, rowType: rt}

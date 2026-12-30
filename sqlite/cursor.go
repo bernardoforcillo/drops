@@ -230,7 +230,7 @@ func encodeCursorValue(v any) (cursorVal, error) {
 		// *string or a *time.Time rather than the bare type. Follow
 		// it — a nil one is the NULL the keyset guard knows how to
 		// page past.
-		if rv := reflect.ValueOf(v); rv.Kind() == reflect.Ptr {
+		if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer {
 			if rv.IsNil() {
 				return cursorVal{T: cTypeNull, V: json.RawMessage("null")}, nil
 			}

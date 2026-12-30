@@ -30,6 +30,8 @@ func (b Budget) validate() error {
 	return nil
 }
 
+func (b Budget) spills() bool { return b.MemoryBytes > 0 && b.SpillDir != "" }
+
 // charge accounts for retained payloads, inline values and index entries.
 // It is a logical working-set estimate rather than a process RSS limit.
 func charge[T any](value T) (int64, error) {
@@ -42,15 +44,6 @@ func charge[T any](value T) (int64, error) {
 
 func encodedCharge[T any](length int) int64 {
 	return 32 + int64(reflect.TypeFor[T]().Size()) + int64(length)
-}
-
-func measure[T any](op *operator, value T) (int64, error) {
-	n, err := charge(value)
-	if err != nil && op.budget.MemoryBytes == 0 && op.query.budget.MemoryBytes == 0 {
-		// Unbounded analysis must also accept values without a JSON encoding.
-		return 32 + int64(reflect.TypeFor[T]().Size()), nil
-	}
-	return n, err
 }
 
 // Spilling is opt-in. Reject lossy encodings (including omitted fields)

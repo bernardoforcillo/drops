@@ -321,7 +321,7 @@ func assignTime(d *time.Time, src any) error {
 // pointer-to-pointer ones.
 func assignReflect(dest, src any) error {
 	dv := reflect.ValueOf(dest)
-	if dv.Kind() != reflect.Ptr {
+	if dv.Kind() != reflect.Pointer {
 		return fmt.Errorf("destination %T is not a pointer", dest)
 	}
 	if dv.IsNil() {
@@ -336,7 +336,7 @@ func assignReflect(dest, src any) error {
 
 	// **T: allocate and recurse, so an optional column scans into a
 	// pointer field without a Null wrapper.
-	if elem.Kind() == reflect.Ptr {
+	if elem.Kind() == reflect.Pointer {
 		fresh := reflect.New(elem.Type().Elem())
 		if err := ConvertAssign(fresh.Interface(), src); err != nil {
 			return err

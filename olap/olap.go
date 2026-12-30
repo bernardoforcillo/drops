@@ -81,6 +81,11 @@ type Plan[T any, K comparable, A any] struct {
 	Compare    func(Group[K, A], Group[K, A]) int
 	MaxGroups  int
 	Limit      int
+	// Workers above one split the groups between that many goroutines, with
+	// the same results. Add, Having and Compare must then be safe to call
+	// concurrently for different keys. A budget with a spill directory
+	// always runs on one goroutine.
+	Workers int
 }
 
 // Run consumes sources in order into a single set of groups. It returns no
@@ -90,7 +95,7 @@ func (p Plan[T, K, A]) Run(ctx context.Context, sources ...Stream[T]) ([]Group[K
 }
 
 func (p Plan[T, K, A]) execute(ctx context.Context, q *execution, sources []Stream[T]) ([]Group[K, A], error) {
-	if p.Key == nil || p.Add == nil || p.MaxGroups < 0 || p.Limit < 0 {
+	if p.Key == nil || p.Add == nil || p.MaxGroups < 0 || p.Limit < 0 || p.Workers < 0 {
 		return nil, errors.New("olap: expected key, accumulator and nonnegative limits")
 	}
 	if err := ctx.Err(); err != nil {
@@ -104,7 +109,9 @@ func (p Plan[T, K, A]) execute(ctx context.Context, q *execution, sources []Stre
 	defer op.finish()
 	var result []Group[K, A]
 	var err error
-	if p.Budget.MemoryBytes > 0 || q.measure {
+	if p.Workers > 1 && !p.Budget.spills() {
+		result, err = p.runParallel(ctx, op, sources)
+	} else if p.Budget.MemoryBytes > 0 || q.measure {
 		result, err = p.runBounded(ctx, op, sources)
 	} else {
 		result, err = p.runMemory(ctx, op, sources)
@@ -115,7 +122,7 @@ func (p Plan[T, K, A]) execute(ctx context.Context, q *execution, sources []Stre
 
 func (p Plan[T, K, A]) runMemory(ctx context.Context, op *operator, sources []Stream[T]) ([]Group[K, A], error) {
 	positions := make(map[K]int)
-	var groups []Group[K, A]
+	var groups slab[Group[K, A]]
 	visit := func(row T) error {
 		op.stats.InputRows++
 		if err := ctx.Err(); err != nil {
@@ -127,19 +134,19 @@ func (p Plan[T, K, A]) runMemory(ctx context.Context, op *operator, sources []St
 		k := p.Key(row)
 		index, ok := positions[k]
 		if !ok {
-			if p.MaxGroups > 0 && len(groups) >= p.MaxGroups {
+			if p.MaxGroups > 0 && groups.n >= p.MaxGroups {
 				return ErrGroupLimit
 			}
-			index = len(groups)
+			index = groups.push(Group[K, A]{Key: k})
 			positions[k] = index
-			groups = append(groups, Group[K, A]{Key: k})
 		}
-		return p.Add(&groups[index].Value, row)
+		return p.Add(&groups.at(index).Value, row)
 	}
 	if err := consume(ctx, sources, visit); err != nil {
 		return nil, err
 	}
-	return p.finish(ctx, groups)
+	positions = nil // the index is no longer needed while ranking
+	return p.finish(ctx, groups.n, groups.at)
 }
 
 func consume[T any](ctx context.Context, sources []Stream[T], visit func(T) error) error {
@@ -154,34 +161,58 @@ func consume[T any](ctx context.Context, sources []Stream[T], visit func(T) erro
 	return ctx.Err()
 }
 
-func (p Plan[T, K, A]) finish(ctx context.Context, groups []Group[K, A]) ([]Group[K, A], error) {
+// finish filters, orders and limits n groups in first-seen order.
+func (p Plan[T, K, A]) finish(ctx context.Context, n int, group func(int) *Group[K, A]) ([]Group[K, A], error) {
+	var keep func(*Group[K, A]) bool
 	if p.Having != nil {
-		groups = slices.DeleteFunc(groups, func(g Group[K, A]) bool { return !p.Having(g) })
+		keep = func(g *Group[K, A]) bool { return p.Having(*g) }
 	}
-	if p.Compare != nil && p.Limit > 0 && p.Limit < len(groups)/2 && p.Limit <= 128 {
-		// Keep the earliest ties and avoid sorting the entire input.
-		best := slices.Clone(groups[:p.Limit])
-		slices.SortStableFunc(best, p.Compare)
-		for i, candidate := range groups[p.Limit:] {
-			if i%1024 == 0 && ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if p.Compare(candidate, best[len(best)-1]) >= 0 {
+	var compare func(a, b *Group[K, A]) int
+	if p.Compare != nil {
+		compare = func(a, b *Group[K, A]) int { return p.Compare(*a, *b) }
+	}
+	return selectTop(ctx, n, group, keep, compare, p.Limit)
+}
+
+// selectTop returns the first limit entries in stable order. Nil callbacks
+// keep every entry and the original order.
+func selectTop[E any](ctx context.Context, n int, entry func(int) *E, keep func(*E) bool, compare func(a, b *E) int, limit int) ([]E, error) {
+	// Keep the earliest ties and avoid copying and sorting the entire input.
+	top := compare != nil && limit > 0 && limit < n/2 && limit <= 128
+	size := n
+	if top {
+		size = limit
+	}
+	result := make([]E, 0, size)
+	for i := range n {
+		if i%1024 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		candidate := entry(i)
+		if keep != nil && !keep(candidate) {
+			continue
+		}
+		if !top {
+			result = append(result, *candidate)
+			continue
+		}
+		if len(result) == limit {
+			if compare(candidate, &result[len(result)-1]) >= 0 {
 				continue
 			}
-			at := sort.Search(len(best), func(i int) bool { return p.Compare(candidate, best[i]) < 0 })
-			copy(best[at+1:], best[at:])
-			best[at] = candidate
+			result = result[:len(result)-1]
 		}
-		groups = best
-	} else if p.Compare != nil {
-		slices.SortStableFunc(groups, p.Compare)
+		at := sort.Search(len(result), func(i int) bool { return compare(candidate, &result[i]) < 0 })
+		result = slices.Insert(result, at, *candidate)
 	}
-	if p.Limit > 0 && len(groups) > p.Limit {
-		groups = slices.Delete(groups, p.Limit, len(groups))
+	if compare != nil && !top {
+		slices.SortStableFunc(result, func(a, b E) int { return compare(&a, &b) })
+	}
+	if limit > 0 && len(result) > limit {
+		result = slices.Delete(result, limit, len(result))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return groups, nil
+	return result, nil
 }

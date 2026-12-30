@@ -23,7 +23,7 @@ your database. Plug in `database/sql`, `pgx`, or your own pool by
 implementing four methods. The SQL core has **zero dependencies**; CI
 asserts it.
 
-[Upgrade to v0.9.0](docs/README.md#upgrading-to-090) · [Changelog](changelog.md)
+[Upgrade to v0.10.0](docs/README.md#upgrading-to-0100) · [Changelog](changelog.md)
 
 [Plugins and background jobs](docs/jobs.md) includes a [runnable example](examples/jobs/main.go) with typed handlers, retries and a worker pool.
 [Events and object storage](docs/events-storage.md) shows how to publish a report through a queue and read it from a subscriber.

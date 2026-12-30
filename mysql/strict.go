@@ -126,7 +126,7 @@ func relationShaped(ft reflect.Type) bool {
 	if ft.Kind() == reflect.Interface {
 		return true
 	}
-	for ft.Kind() == reflect.Slice || ft.Kind() == reflect.Ptr {
+	for ft.Kind() == reflect.Slice || ft.Kind() == reflect.Pointer {
 		ft = ft.Elem()
 	}
 	return ft.Kind() == reflect.Struct && ft != timeType
@@ -146,14 +146,14 @@ func containsName(names []string, name string) bool {
 // to reject anyway.
 func destStructType(dest any) reflect.Type {
 	t := reflect.TypeOf(dest)
-	if t == nil || t.Kind() != reflect.Ptr {
+	if t == nil || t.Kind() != reflect.Pointer {
 		return nil
 	}
 	t = t.Elem()
 	if t.Kind() == reflect.Slice {
 		t = t.Elem()
 	}
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct {

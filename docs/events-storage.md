@@ -123,12 +123,19 @@ run `storagetest.Check(t, store)` on an isolated store.
 
 [adapters/gocloud](../adapters/gocloud) is a separate Go 1.26 module.
 The main module still targets Go 1.22 and has no external dependencies.
-Install it with `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.8.0`.
+Install it with `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.9.0`.
 From the checkout run `cd adapters/gocloud && go test ./...` to test the adapter.
 
 Supply an already configured Go Cloud bucket (for example S3, a compatible
 MinIO endpoint, Google Cloud Storage or Azure Blob) or a Pub/Sub driver.
 Import the provider in your application and close its handles there.
+
+For a shared [query result cache](caching.md#composing-a-cache-for-any-dialect),
+pass `gocloud.Store{Bucket: bucket}` to `objectstore.New` with a dedicated
+prefix. To store a DuckDB database in GCS, use [duckdbgcs](../adapters/gocloud/duckdbgcs/README.md)
+with a Google Cloud Storage bucket handle. Its writes check the object
+generation before replacing the snapshot.
+
 `SignedURL(ctx, key, ttl)` requests a temporary GET link. A driver without
 signing support can return `storage.ErrUnsupported`. Multipart behavior
 depends on the chosen driver.

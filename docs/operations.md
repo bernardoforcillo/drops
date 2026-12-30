@@ -255,7 +255,10 @@ context will not be stopped, and no wrapper can fix that.
 ## Long jobs
 
 `pg.Backfill` drives a chunked loop over a huge table and persists its
-checkpoint, so a crash resumes rather than restarts. What it cannot do
+checkpoint, so a crash resumes rather than restarts. Use `Fetch` and `Process`
+for an integer cursor, or `FetchKeys` and `ProcessKeys` for a text one,
+such as a text or uuid key. The text cursor is stored in the state
+table's `lastKey` column. What it cannot do
 is exist apart from the call: nothing else can start the work, ask how
 far it has got, or stop it, and two deploys run it twice.
 

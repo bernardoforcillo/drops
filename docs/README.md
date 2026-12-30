@@ -6,6 +6,28 @@ compile time, and entity CRUD — across PostgreSQL, MySQL, SQLite,
 ClickHouse and Qdrant, and on Cloudflare D1, Vectorize, Workers AI,
 Workers KV, R2 and Queues.
 
+## Upgrading to 0.10.1
+
+See the [changelog](../changelog.md#0101---2026-12-30) for the full list.
+Existing code needs no changes. The `pgxdriver` module now streams
+PostgreSQL logical replication and adds one dependency,
+`github.com/jackc/pglogrepl`. The core module still has none.
+
+```sh
+go get github.com/bernardoforcillo/drops@v0.10.1
+go get github.com/bernardoforcillo/drops/pgxdriver@v0.10.1
+```
+
+To mirror tables from the write-ahead log, see [streaming](cdc.md#streaming).
+
+A reseed can now walk a text or uuid key. Its cursor lives in a new
+`lastKey` column of the backfill state table. Add it to an existing
+table before the first such reseed:
+
+```sql
+ALTER TABLE "backfillJobs" ADD COLUMN "lastKey" text;
+```
+
 ## Upgrading to 0.10.0
 
 See the [changelog](../changelog.md#0100---2026-12-30) for the full list.

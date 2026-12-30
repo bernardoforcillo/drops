@@ -8,8 +8,8 @@ replace github.com/bernardoforcillo/drops/adapters/gocloud => ../../adapters/goc
 
 require (
 	cloud.google.com/go/storage v1.72.0
-	github.com/bernardoforcillo/drops v0.10.0
-	github.com/bernardoforcillo/drops/adapters/gocloud v0.10.0
+	github.com/bernardoforcillo/drops v0.10.1
+	github.com/bernardoforcillo/drops/adapters/gocloud v0.10.1
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	google.golang.org/api v0.319.0
 )

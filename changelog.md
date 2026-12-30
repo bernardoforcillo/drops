@@ -8,6 +8,39 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-30
+
+See the [upgrade guide](docs/README.md#upgrading-to-0101).
+
+### Added
+
+- `pgxdriver` implements `pg.LogicalStreamer`: `pg.Stream` decodes
+  `pgoutput` over a replication connection, answers keepalives and
+  reports acknowledged positions. `Close` sends the last one.
+  `pgxdriver.CreateSlotWithSnapshot` keeps an exported snapshot alive for
+  the initial copy. See [streaming](docs/cdc.md#streaming).
+- `mirror.Change.Table` names the source table, and `mirror.NewTableRouter`
+  sends each change to that table's sink. One slot and one pump can feed
+  a mirror of several tables.
+- `mirror.NewFillReseeder` and `mirror.NewRepairReseeder` walk text,
+  varchar and uuid primary keys, not only integers. `pg.Backfill` gains a
+  text cursor (`FetchKeys`, `ProcessKeys`, `BackfillStatus.LastKey`),
+  stored in a new nullable `lastKey` column of the state table. Integer
+  jobs do not read it. An existing state table needs
+  `ALTER TABLE "backfillJobs" ADD COLUMN "lastKey" text` before the first
+  text-key job. See [seed it](docs/mirror.md#seed-it).
+
+### Fixed
+
+- An UPDATE that leaves a large (TOASTed) value alone no longer reaches
+  a sink as a NULL or a marker string. Decoders report `pg.Unchanged`,
+  `mirror.LogicalSource` lists the column in `Change.Unchanged`, and
+  `DuckDBSink` keeps the stored value. `ClickHouseSink` and `QdrantSink`
+  return `mirror.ErrUnchangedColumns` instead of writing the row. See
+  [large values](docs/cdc.md#large-values-an-update-did-not-change).
+- `DuckDBSink` accepts a uuid scanned by pgx as 16 bytes. It used to fail
+  with "could not bind parameter".
+
 ## [0.10.0] - 2026-12-30
 
 See the [upgrade guide](docs/README.md#upgrading-to-0100).

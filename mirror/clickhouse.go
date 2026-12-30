@@ -365,6 +365,9 @@ func (s *ClickHouseSink) Apply(ctx context.Context, changes []Change) error {
 	if len(changes) == 0 {
 		return nil
 	}
+	if err := refuseUnchanged(s.Name(), changes); err != nil {
+		return err
+	}
 	ins := s.db.Insert(s.table)
 	for _, ch := range changes {
 		if err := ch.Validate(); err != nil {

@@ -6,7 +6,7 @@ replace github.com/bernardoforcillo/drops => ../..
 
 require (
 	cloud.google.com/go/storage v1.72.0
-	github.com/bernardoforcillo/drops v0.10.0
+	github.com/bernardoforcillo/drops v0.10.1
 	gocloud.dev v0.51.0
 	google.golang.org/api v0.319.0
 	google.golang.org/grpc v1.86.0

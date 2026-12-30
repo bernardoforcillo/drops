@@ -631,8 +631,9 @@ type SlotOptions struct {
 // [Copier] and [Listener] already use in this package: implement it
 // alongside your Driver and drops finds it by type assertion.
 //
-// With pgx the adapter is small, because pgx/v5 ships the protocol in
-// pglogrepl:
+// drops/pgxdriver implements it with pgoutput. For another driver the
+// adapter is small when the protocol is already shipped, as pglogrepl
+// does for pgx:
 //
 //	type pgxStreamer struct{ conn *pgconn.PgConn }  // replication=database
 //
@@ -726,6 +727,32 @@ type Message struct {
 	// by default, every column under [ReplicaIdentityFull]. Nil for
 	// an insert.
 	Old map[string]any
+}
+
+// UnchangedValue is the type of [Unchanged].
+type UnchangedValue struct{}
+
+// Unchanged stands in for a column value the log did not carry.
+//
+// PostgreSQL stores a large value out of line (TOAST), and an UPDATE
+// that leaves such a value alone does not write it to the WAL again.
+// The decoder sees the column but not its value: test_decoding prints
+// "unchanged-toast-datum" and pgoutput marks the column with kind 'u'.
+// A decoder puts Unchanged in [Message.New] for that column so that
+// "not sent" cannot be confused with NULL or with a string a user
+// might really have stored.
+//
+// A consumer that copies rows must keep the value it already holds
+// for such a column. [mirror.LogicalSource] does that for every sink:
+// it removes the column from the row and lists it in
+// mirror.Change.Unchanged. Under [ReplicaIdentityFull] the old value
+// is in [Message.Old], and a decoder may use it instead.
+var Unchanged = UnchangedValue{}
+
+// IsUnchanged reports whether v is [Unchanged].
+func IsUnchanged(v any) bool {
+	_, ok := v.(UnchangedValue)
+	return ok
 }
 
 // Stream opens a replication stream through a driver that implements

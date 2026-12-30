@@ -105,6 +105,9 @@ func (s *QdrantSink) VersionAware() bool { return false }
 // then deletes it must end with the point gone, and reordering would
 // end with it present.
 func (s *QdrantSink) Apply(ctx context.Context, changes []Change) error {
+	if err := refuseUnchanged(s.Name(), changes); err != nil {
+		return err
+	}
 	for i := 0; i < len(changes); {
 		j := i
 		del := changes[i].IsDelete()

@@ -7,7 +7,7 @@ replace github.com/bernardoforcillo/drops => ../..
 require (
 	github.com/apache/arrow-go/v18 v18.9.0
 	github.com/apache/iceberg-go v0.8.0
-	github.com/bernardoforcillo/drops v0.10.0
+	github.com/bernardoforcillo/drops v0.10.1
 )
 
 require (

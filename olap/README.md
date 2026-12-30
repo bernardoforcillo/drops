@@ -44,6 +44,8 @@ Choose accumulator types and overflow and NULL handling in `Add`.
 The right input is indexed by key. Each left row emits one result per
 match, including duplicate matches. A false key flag means NULL. Set
 `LeftOuter: true` to receive unmatched rows with a nil right argument.
+`Project` may retain the right row but must not modify it, because all
+matches of that row share it.
 
 ```go
 type Order struct { CustomerID int64; Cents int64 }

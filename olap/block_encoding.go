@@ -19,13 +19,17 @@ type blockShape struct {
 	strings [][]int
 }
 
+func customJSON(t reflect.Type) bool {
+	ptr := reflect.PointerTo(t)
+	return ptr.Implements(jsonMarshaler) || ptr.Implements(jsonUnmarshaler) ||
+		ptr.Implements(textMarshaler) || ptr.Implements(textUnmarshaler)
+}
+
 func inspectShape(t reflect.Type, path []int, shape *blockShape) bool {
 	if len(path) > 8 {
 		return false
 	}
-	ptr := reflect.PointerTo(t)
-	if ptr.Implements(jsonMarshaler) || ptr.Implements(jsonUnmarshaler) ||
-		ptr.Implements(textMarshaler) || ptr.Implements(textUnmarshaler) {
+	if customJSON(t) {
 		return false
 	}
 	switch t.Kind() {

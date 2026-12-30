@@ -28,6 +28,7 @@ func appendGroup[T any, K comparable, A any](blocks *blockSet, disk *workspace, 
 
 func (p Plan[T, K, A]) replay(ctx context.Context, op *operator, blocks *blockSet) ([]Group[K, A], error) {
 	count := 0
+	sizes := newSizer[ranked[K, A]](op)
 	return p.rank(op, func(visit func(ranked[K, A]) error) error {
 		for _, log := range blocks {
 			if log == nil {
@@ -35,22 +36,16 @@ func (p Plan[T, K, A]) replay(ctx context.Context, op *operator, blocks *blockSe
 			}
 			for start := int64(0); start < log.size; {
 				end := log.size
-				groups := make(map[K]ranked[K, A])
-				var retained int64
+				groups := make(map[K]retained[K, A])
+				var held int64
 				full := false
 				err := scanBlocks(ctx, log, start, func(row groupBlock[T, K, A], _ int) error {
-					entry, exists := groups[row.Key]
+					live, exists := groups[row.Key]
+					entry, previous := live.entry, live.size
 					if full && !exists {
 						return writeBlock(log, row)
 					}
-					var previous int64
-					if exists {
-						var err error
-						previous, err = charge(entry)
-						if err != nil {
-							return err
-						}
-					} else {
+					if !exists {
 						entry = ranked[K, A]{Group: Group[K, A]{Key: row.Key}, Ordinal: row.Ordinal}
 					}
 					if row.State != nil {
@@ -58,7 +53,7 @@ func (p Plan[T, K, A]) replay(ctx context.Context, op *operator, blocks *blockSe
 					} else if err := p.Add(&entry.Group.Value, *row.Row); err != nil {
 						return err
 					}
-					size, err := charge(entry)
+					size, err := sizes.charge(entry)
 					if err != nil {
 						return err
 					}
@@ -76,11 +71,11 @@ func (p Plan[T, K, A]) replay(ctx context.Context, op *operator, blocks *blockSe
 						if err := op.retain(-previous); err != nil {
 							return err
 						}
-						retained -= previous
+						held -= previous
 						return writeBlock(log, groupBlock[T, K, A]{Key: row.Key, Ordinal: entry.Ordinal, State: &entry.Group.Value})
 					}
-					retained += size - previous
-					groups[row.Key] = entry
+					held += size - previous
+					groups[row.Key] = retained[K, A]{entry: entry, size: size}
 					return nil
 				})
 				if err != nil {
@@ -93,14 +88,14 @@ func (p Plan[T, K, A]) replay(ctx context.Context, op *operator, blocks *blockSe
 				if p.MaxGroups > 0 && count > p.MaxGroups {
 					return ErrGroupLimit
 				}
-				if err := op.retain(-retained); err != nil {
+				if err := op.retain(-held); err != nil {
 					return err
 				}
 				for _, entry := range groups {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if err := visit(entry); err != nil {
+					if err := visit(entry.entry); err != nil {
 						return err
 					}
 				}

@@ -8,6 +8,12 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- OLAP memory budgets size flat rows without encoding them to JSON. The
+  estimates do not change. Joins and groups allocate less memory, with or
+  without a budget.
+
 ## [0.9.0] - 2026-12-26
 
 See [PR #20](https://github.com/bernardoforcillo/drops/pull/20) and the

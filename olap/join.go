@@ -9,6 +9,8 @@ import (
 // Join builds an equality index on the right input and streams the left.
 // A false key match represents SQL NULL. Project gets nil for unmatched
 // rows in a left join. Matches keep left order and then right order.
+// The right row passed to Project is shared between matches: Project may
+// retain it but must not modify it.
 type Join[L, R any, K comparable, O any] struct {
 	// Unordered permits block joins to emit matches in partition order.
 	Unordered bool
@@ -22,6 +24,31 @@ type Join[L, R any, K comparable, O any] struct {
 type match[K comparable, R any] struct {
 	Key K
 	Row R
+}
+
+// Rows of one key form a ring in input order. The index points at the last
+// row, whose next is the first, so duplicates need no slice of their own.
+type indexed[R any] struct {
+	row  R
+	next int
+}
+
+type joinIndex[K comparable, R any] struct {
+	last map[K]int
+	rows slab[indexed[R]]
+}
+
+func newJoinIndex[K comparable, R any]() *joinIndex[K, R] {
+	return &joinIndex[K, R]{last: make(map[K]int)}
+}
+
+func (x *joinIndex[K, R]) add(key K, row R) {
+	at := x.rows.push(indexed[R]{row: row, next: x.rows.n})
+	if last, ok := x.last[key]; ok {
+		tail := x.rows.at(last)
+		x.rows.at(at).next, tail.next = tail.next, at
+	}
+	x.last[key] = at
 }
 
 // Stream returns a reusable join source. Each execution owns its index.
@@ -46,7 +73,11 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 		}
 		op := q.start("hash_join", budget)
 		defer op.finish()
-		index := make(map[K][]R)
+		index := newJoinIndex[K, R]()
+		var sizes *sizer[match[K, R]]
+		if budget.MemoryBytes > 0 || q.measure {
+			sizes = newSizer[match[K, R]](op)
+		}
 		var disk *workspace
 		var blocks blockSet
 		defer func() {
@@ -61,17 +92,20 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 			if err != nil {
 				return err
 			}
-			for k, rows := range index {
-				for _, r := range rows {
+			for k, last := range index.last {
+				for at := index.rows.at(last).next; ; at = index.rows.at(at).next {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if err := storeMatch(disk, &blocks, batched, match[K, R]{k, r}); err != nil {
+					if err := storeMatch(disk, &blocks, batched, match[K, R]{k, index.rows.at(at).row}); err != nil {
 						return err
+					}
+					if at == last {
+						break
 					}
 				}
 			}
-			index = nil
+			index = newJoinIndex[K, R]()
 			op.spill = nil
 			return op.retain(-op.held)
 		}
@@ -88,8 +122,8 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 			if disk != nil && batched {
 				return appendMatchBlock(&blocks, disk, "right", entry)
 			}
-			if budget.MemoryBytes > 0 || q.measure {
-				size, err := measure(op, entry)
+			if sizes != nil {
+				size, err := sizes.measure(entry)
 				if err != nil {
 					return err
 				}
@@ -110,7 +144,7 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 					return storeMatch(disk, &blocks, batched, entry)
 				}
 			}
-			index[key] = append(index[key], row)
+			index.add(key, row)
 			return nil
 		})
 		if err != nil {
@@ -131,33 +165,49 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 				return err
 			}
 			key, valid := j.LeftKey(row)
-			found := false
-			emit := func(r R) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				found = true
-				op.stats.OutputRows++
-				return visit(j.Project(row, &r))
-			}
 			if valid && disk != nil {
-				if err := readMatches(ctx, disk, key, emit); err != nil {
+				found, err := j.probeDisk(ctx, disk, key, row, visit)
+				if found || err != nil {
 					return err
 				}
-			} else if valid {
-				for _, r := range index[key] {
-					if err := emit(r); err != nil {
+			} else if last, ok := index.last[key]; valid && ok {
+				// A visitor can evict the index. Finish this key from memory.
+				live := &index.rows
+				for at := live.at(last).next; ; {
+					if err := ctx.Err(); err != nil {
 						return err
 					}
+					match := live.at(at)
+					op.stats.OutputRows++
+					if err := visit(j.Project(row, &match.row)); err != nil {
+						return err
+					}
+					if at == last {
+						return nil
+					}
+					at = match.next
 				}
 			}
-			if !found && j.LeftOuter {
+			if j.LeftOuter {
 				op.stats.OutputRows++
 				return visit(j.Project(row, nil))
 			}
 			return nil
 		})
 	}
+}
+
+// probeDisk is separate so the in-memory probe needs no closure per row.
+func (j Join[L, R, K, O]) probeDisk(ctx context.Context, disk *workspace, key K, row L, visit func(O) error) (found bool, err error) {
+	err = readMatches(ctx, disk, key, func(r R) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		found = true
+		disk.op.stats.OutputRows++
+		return visit(j.Project(row, &r))
+	})
+	return found, err
 }
 
 func storeMatch[K comparable, R any](disk *workspace, blocks *blockSet, batched bool, entry match[K, R]) error {

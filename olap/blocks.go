@@ -4,14 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"unicode/utf8"
 )
 
 // A block log is append-only. A reader sees a fixed prefix even when
@@ -47,19 +45,10 @@ func (r blockReader) Read(data []byte) (int, error) {
 type blockSet [partitionCount]*blockLog
 
 func blockID[K comparable](key K) (int, error) {
-	var raw [8]byte
-	switch k := any(key).(type) {
-	case int:
-		binary.LittleEndian.PutUint64(raw[:], uint64(k))
-		return int(sha256.Sum256(raw[:])[0]) % partitionCount, nil
-	case int64:
-		binary.LittleEndian.PutUint64(raw[:], uint64(k))
-		return int(sha256.Sum256(raw[:])[0]) % partitionCount, nil
-	case string:
-		if !utf8.ValidString(k) {
-			return 0, ErrSpillValue
-		}
-		return int(sha256.Sum256([]byte(k))[0]) % partitionCount, nil
+	// Partitions never outlive the process. The record encoder rejects keys
+	// that would not survive the round trip.
+	if h, ok := keyHash(key); ok {
+		return int(h % partitionCount), nil
 	}
 	data, err := encode(key)
 	if err != nil {

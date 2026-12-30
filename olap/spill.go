@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"os"
-	"path/filepath"
 	"slices"
 )
 
@@ -38,13 +35,26 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 		key := p.Key(row)
 		entry, exists := groups[key]
 		var previous int64
+		var location chain
 		if disk != nil {
 			var err error
-			entry, previous, err = loadGroup[K, A](disk, key)
+			location, err = lookup(disk, key, true)
 			if err != nil {
 				return err
 			}
-			exists = previous > 0
+			exists = location.at != 0
+			if exists {
+				data, _, err := location.part.value(location.first)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(data, &entry); err != nil {
+					return err
+				}
+				if entry.Group.Key != key {
+					return ErrSpillValue
+				}
+			}
 		} else if exists {
 			var err error
 			previous, err = measure(op, entry)
@@ -70,7 +80,7 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 			return ErrMemoryBudget
 		}
 		if disk != nil {
-			return saveGroup(disk, entry, previous)
+			return saveGroup(location, entry)
 		}
 		err = op.retain(size - previous)
 		if err == nil {
@@ -89,7 +99,11 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := saveGroup(disk, item, 0); err != nil {
+			location, err := lookup(disk, item.Group.Key, true)
+			if err != nil {
+				return err
+			}
+			if err := saveGroup(location, item); err != nil {
 				return err
 			}
 		}
@@ -109,56 +123,17 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 	return p.finish(ctx, result)
 }
 
-func loadGroup[K comparable, A any](disk *workspace, key K) (ranked[K, A], int64, error) {
-	var entry ranked[K, A]
-	path, err := keyPath(disk, key)
-	if err != nil {
-		return entry, 0, err
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return entry, 0, nil
-	}
-	if err != nil {
-		return entry, 0, err
-	}
-	if err := json.Unmarshal(data, &entry); err != nil {
-		return entry, 0, err
-	}
-	disk.op.stats.BytesRead += int64(len(data))
-	if entry.Group.Key != key {
-		return entry, 0, ErrSpillValue
-	}
-	return entry, int64(len(data)), nil
-}
-
-func saveGroup[K comparable, A any](disk *workspace, entry ranked[K, A], previous int64) error {
-	path, err := keyPath(disk, entry.Group.Key)
-	if err != nil {
-		return err
-	}
+func saveGroup[K comparable, A any](location chain, entry ranked[K, A]) error {
 	data, err := encode(entry)
 	if err != nil {
 		return err
 	}
-	if err := disk.reserve(int64(len(data)) - previous); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		return err
-	}
-	disk.op.stats.BytesWritten += int64(len(data))
-	return nil
+	return location.put(data, false)
 }
 
 // Keep only the best Limit groups, breaking ties by first encounter.
 // With no limit the complete returned slice must fit the budget.
 func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[K, A], error) {
-	dir, err := os.Open(disk.dir)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
 	var best []ranked[K, A]
 	compare := func(a, b ranked[K, A]) int {
 		if p.Compare != nil {
@@ -168,51 +143,40 @@ func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[
 		}
 		return a.Ordinal - b.Ordinal
 	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		names, err := dir.Readdirnames(1)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		data, err := os.ReadFile(filepath.Join(disk.dir, names[0]))
-		if err != nil {
-			return nil, err
-		}
+	err := disk.walk(ctx, func(data []byte) error {
 		var entry ranked[K, A]
-		disk.op.stats.BytesRead += int64(len(data))
 		if err := json.Unmarshal(data, &entry); err != nil {
-			return nil, err
+			return err
 		}
 		if p.Having != nil && !p.Having(entry.Group) {
-			continue
+			return nil
 		}
 		index, _ := slices.BinarySearchFunc(best, entry, compare)
 		if p.Limit > 0 && len(best) == p.Limit {
 			if index == len(best) {
-				continue
+				return nil
 			}
 			old, err := charge(best[len(best)-1])
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if err := disk.op.retain(-old); err != nil {
-				return nil, err
+				return err
 			}
 			best = best[:len(best)-1]
 		}
 		size, err := charge(entry)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := disk.op.retain(size); err != nil {
-			return nil, err
+			return err
 		}
 		best = slices.Insert(best, index, entry)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	result := make([]Group[K, A], len(best))
 	for i, entry := range best {

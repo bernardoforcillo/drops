@@ -223,7 +223,7 @@ func (e *Entity[T]) columnForField(field string) string {
 func entityStructType[T any]() reflect.Type {
 	var zero T
 	rt := reflect.TypeOf(zero)
-	for rt != nil && rt.Kind() == reflect.Ptr {
+	for rt != nil && rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
 	return rt

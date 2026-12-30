@@ -129,7 +129,7 @@ func NewEntity[T any](t *Table, opts ...EntityOption) *Entity[T] {
 	}
 	var zero T
 	rt := reflect.TypeOf(zero)
-	for rt != nil && rt.Kind() == reflect.Ptr {
+	for rt != nil && rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
 	if rt == nil || rt.Kind() != reflect.Struct {

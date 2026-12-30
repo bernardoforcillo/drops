@@ -96,7 +96,7 @@ func NewAutoEntity[T any](name string) *Entity[T] {
 func populateTable[T any](tbl *Table) {
 	var zero T
 	rt := reflect.TypeOf(zero)
-	for rt.Kind() == reflect.Ptr {
+	for rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
 	if rt.Kind() != reflect.Struct {
@@ -199,7 +199,7 @@ func parseAutoTag(raw string) (autoOpts, error) {
 // cannot trip the nullability check its own NewEntity runs.
 func makeAutoColumn(structName string, f reflect.StructField, opts autoOpts) *Column {
 	ft := f.Type
-	for ft.Kind() == reflect.Ptr {
+	for ft.Kind() == reflect.Pointer {
 		ft = ft.Elem()
 	}
 	// An sql.Null[T] field carries no SQL type of its own — it says

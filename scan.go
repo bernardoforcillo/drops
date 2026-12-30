@@ -102,7 +102,7 @@ func ScanOne(rows Rows, dest any) error {
 	defer rows.Close()
 
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("drops: ScanOne requires a non-nil pointer to struct, got %T", dest)
 	}
 	elem := rv.Elem()
@@ -162,7 +162,7 @@ func ScanAll(rows Rows, dest any) error {
 	defer rows.Close()
 
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("drops: ScanAll requires a non-nil pointer to slice, got %T", dest)
 	}
 	slice := rv.Elem()
@@ -196,7 +196,7 @@ func scanEach(rows Rows, elemType reflect.Type, visit func(reflect.Value) error)
 		}
 		return rows.Err()
 	}
-	isPtr := elemType.Kind() == reflect.Ptr
+	isPtr := elemType.Kind() == reflect.Pointer
 	structType := elemType
 	if isPtr {
 		structType = elemType.Elem()
@@ -384,7 +384,7 @@ func camelCase(s string) string {
 func IsScalarDest(t reflect.Type) bool { return isScalarDest(t) }
 
 func isScalarDest(t reflect.Type) bool {
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		if reflect.PointerTo(t).Implements(scannerType) {
 			return true
 		}

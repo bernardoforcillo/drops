@@ -234,7 +234,7 @@ func relationStructType(ft reflect.Type) (reflect.Type, bool) {
 	if ft.Kind() == reflect.Interface {
 		return nil, true
 	}
-	for ft.Kind() == reflect.Slice || ft.Kind() == reflect.Ptr {
+	for ft.Kind() == reflect.Slice || ft.Kind() == reflect.Pointer {
 		ft = ft.Elem()
 	}
 	if ft.Kind() != reflect.Struct || ft == timeType {
@@ -267,14 +267,14 @@ func containsName(names []string, name string) bool {
 // destination the scanner is going to reject anyway.
 func destStructType(dest any) reflect.Type {
 	t := reflect.TypeOf(dest)
-	if t == nil || t.Kind() != reflect.Ptr {
+	if t == nil || t.Kind() != reflect.Pointer {
 		return nil
 	}
 	t = t.Elem()
 	if t.Kind() == reflect.Slice {
 		t = t.Elem()
 	}
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct {

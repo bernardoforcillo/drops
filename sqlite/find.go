@@ -110,7 +110,7 @@ func (f *FindBuilder) All(ctx context.Context, dest any) error {
 		return nil
 	}
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.Elem().Kind() != reflect.Slice {
+	if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Slice {
 		return fmt.Errorf("drops/sqlite: Find.All needs a pointer to slice, got %T", dest)
 	}
 	parentSlice := rv.Elem()
@@ -118,7 +118,7 @@ func (f *FindBuilder) All(ctx context.Context, dest any) error {
 		return nil
 	}
 	elemType := parentSlice.Type().Elem()
-	parentIsPtr := elemType.Kind() == reflect.Ptr
+	parentIsPtr := elemType.Kind() == reflect.Pointer
 	structType := elemType
 	if parentIsPtr {
 		structType = elemType.Elem()
@@ -139,7 +139,7 @@ func (f *FindBuilder) All(ctx context.Context, dest any) error {
 // ErrNoRows when no row matches.
 func (f *FindBuilder) One(ctx context.Context, dest any) error {
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.Elem().Kind() != reflect.Struct {
+	if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("drops/sqlite: Find.One needs a pointer to struct, got %T", dest)
 	}
 	sliceType := reflect.SliceOf(rv.Type().Elem())
@@ -213,7 +213,7 @@ func (f *FindBuilder) loadSimple(
 	if expectsSlice {
 		childElemType = relFieldType.Elem()
 	}
-	childIsPtr := childElemType.Kind() == reflect.Ptr
+	childIsPtr := childElemType.Kind() == reflect.Pointer
 	childStructType := childElemType
 	if childIsPtr {
 		childStructType = childStructType.Elem()
@@ -320,7 +320,7 @@ func (f *FindBuilder) loadManyToMany(
 			rel.Name, relFieldType.Kind())
 	}
 	childElemType := relFieldType.Elem()
-	childIsPtr := childElemType.Kind() == reflect.Ptr
+	childIsPtr := childElemType.Kind() == reflect.Pointer
 	childStructType := childElemType
 	if childIsPtr {
 		childStructType = childStructType.Elem()
@@ -510,7 +510,7 @@ func coerceSlice(src reflect.Value, dstType reflect.Type) reflect.Value {
 	out := reflect.MakeSlice(dstType, src.Len(), src.Len())
 	for i := 0; i < src.Len(); i++ {
 		elem := src.Index(i)
-		if dstType.Elem().Kind() == reflect.Ptr {
+		if dstType.Elem().Kind() == reflect.Pointer {
 			ptr := reflect.New(elem.Type())
 			ptr.Elem().Set(elem)
 			out.Index(i).Set(ptr)

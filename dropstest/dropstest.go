@@ -551,7 +551,7 @@ func assign(dest, src any) error {
 		return sc.Scan(src)
 	}
 	rv := reflect.ValueOf(dest)
-	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("destination %T is not a non-nil pointer", dest)
 	}
 	elem := rv.Elem()
@@ -564,7 +564,7 @@ func assign(dest, src any) error {
 	switch {
 	case st.AssignableTo(dt):
 		elem.Set(sv)
-	case dt.Kind() == reflect.Ptr && st.AssignableTo(dt.Elem()):
+	case dt.Kind() == reflect.Pointer && st.AssignableTo(dt.Elem()):
 		// A nullable column read into *T: the canned value is the
 		// unwrapped T, because writing []any{ptr(&"x")} in a test is
 		// noise nobody would tolerate twice.

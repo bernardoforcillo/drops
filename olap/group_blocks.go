@@ -38,7 +38,7 @@ func (p Plan[T, K, A]) replay(ctx context.Context, op *operator, blocks *blockSe
 				groups := make(map[K]ranked[K, A])
 				var retained int64
 				full := false
-				err := scanBlocks(ctx, log, start, func(row groupBlock[T, K, A]) error {
+				err := scanBlocks(ctx, log, start, func(row groupBlock[T, K, A], _ int) error {
 					entry, exists := groups[row.Key]
 					if full && !exists {
 						return writeBlock(log, row)

@@ -85,6 +85,9 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 				return nil
 			}
 			entry := match[K, R]{key, row}
+			if disk != nil && batched {
+				return appendMatchBlock(&blocks, disk, "right", entry)
+			}
 			if budget.MemoryBytes > 0 || q.measure {
 				size, err := measure(op, entry)
 				if err != nil {

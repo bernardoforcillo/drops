@@ -14,7 +14,15 @@ func appendMatchBlock[K comparable, T any](set *blockSet, disk *workspace, side 
 	if err != nil {
 		return err
 	}
-	return writeBlock(log, entry)
+	data, err := blockValue(entry)
+	if err != nil {
+		return err
+	}
+	size := encodedCharge[match[K, T]](len(data))
+	if size > disk.op.budget.MemoryBytes || (disk.op.query.budget.MemoryBytes > 0 && size > disk.op.query.budget.MemoryBytes) {
+		return ErrMemoryBudget
+	}
+	return log.append(data)
 }
 
 func (j Join[L, R, K, O]) probeBlocks(ctx context.Context, disk *workspace, right *blockSet, left Stream[L], visit func(O) error) (err error) {
@@ -71,7 +79,7 @@ func (j Join[L, R, K, O]) probePartition(ctx context.Context, left, right *block
 			return nil
 		}
 		if right != nil {
-			err := scanBlocks(ctx, right, 0, func(m match[K, R]) error {
+			err := scanBlocks(ctx, right, 0, func(m match[K, R], _ int) error {
 				rows := index[m.Key]
 				for i := range rows {
 					rows[i].matched = true
@@ -102,11 +110,8 @@ func (j Join[L, R, K, O]) probePartition(ctx context.Context, left, right *block
 		held = 0
 		return err
 	}
-	err := scanBlocks(ctx, left, 0, func(m match[K, L]) error {
-		size, err := charge(m)
-		if err != nil {
-			return err
-		}
+	err := scanBlocks(ctx, left, 0, func(m match[K, L], length int) error {
+		size := encodedCharge[match[K, L]](length)
 		if err := op.retain(size); err != nil {
 			if !errors.Is(err, ErrMemoryBudget) || held == 0 {
 				return err

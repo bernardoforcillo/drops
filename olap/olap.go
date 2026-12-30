@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sort"
 
 	"github.com/bernardoforcillo/drops"
 )
@@ -157,7 +158,23 @@ func (p Plan[T, K, A]) finish(ctx context.Context, groups []Group[K, A]) ([]Grou
 	if p.Having != nil {
 		groups = slices.DeleteFunc(groups, func(g Group[K, A]) bool { return !p.Having(g) })
 	}
-	if p.Compare != nil {
+	if p.Compare != nil && p.Limit > 0 && p.Limit < len(groups)/2 && p.Limit <= 128 {
+		// Keep the earliest ties and avoid sorting the entire input.
+		best := slices.Clone(groups[:p.Limit])
+		slices.SortStableFunc(best, p.Compare)
+		for i, candidate := range groups[p.Limit:] {
+			if i%1024 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if p.Compare(candidate, best[len(best)-1]) >= 0 {
+				continue
+			}
+			at := sort.Search(len(best), func(i int) bool { return p.Compare(candidate, best[i]) < 0 })
+			copy(best[at+1:], best[at:])
+			best[at] = candidate
+		}
+		groups = best
+	} else if p.Compare != nil {
 		slices.SortStableFunc(groups, p.Compare)
 	}
 	if p.Limit > 0 && len(groups) > p.Limit {

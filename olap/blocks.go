@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 )
 
 // A block log is append-only. A reader sees a fixed prefix even when
@@ -45,6 +47,20 @@ func (r blockReader) Read(data []byte) (int, error) {
 type blockSet [partitionCount]*blockLog
 
 func blockID[K comparable](key K) (int, error) {
+	var raw [8]byte
+	switch k := any(key).(type) {
+	case int:
+		binary.LittleEndian.PutUint64(raw[:], uint64(k))
+		return int(sha256.Sum256(raw[:])[0]) % partitionCount, nil
+	case int64:
+		binary.LittleEndian.PutUint64(raw[:], uint64(k))
+		return int(sha256.Sum256(raw[:])[0]) % partitionCount, nil
+	case string:
+		if !utf8.ValidString(k) {
+			return 0, ErrSpillValue
+		}
+		return int(sha256.Sum256([]byte(k))[0]) % partitionCount, nil
+	}
 	data, err := encode(key)
 	if err != nil {
 		return 0, err
@@ -79,7 +95,7 @@ func (set *blockSet) close() error {
 }
 
 func writeBlock[T any](log *blockLog, entry T) error {
-	data, err := encode(entry)
+	data, err := blockValue(entry)
 	if err != nil {
 		return err
 	}
@@ -105,7 +121,7 @@ func (log *blockLog) flush() error {
 	return log.writer.Flush()
 }
 
-func scanBlocks[T any](ctx context.Context, log *blockLog, start int64, visit func(T) error) error {
+func scanBlocks[T any](ctx context.Context, log *blockLog, start int64, visit func(T, int) error) error {
 	if err := log.flush(); err != nil {
 		return err
 	}
@@ -115,7 +131,15 @@ func scanBlocks[T any](ctx context.Context, log *blockLog, start int64, visit fu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data, err := reader.ReadBytes('\n')
+		data, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// Only oversized records need a copy. The slice returned by
+			// ReadSlice is invalidated on the next read.
+			data = append([]byte(nil), data...)
+			var tail []byte
+			tail, err = reader.ReadBytes('\n')
+			data = append(data, tail...)
+		}
 		if errors.Is(err, io.EOF) && len(data) == 0 {
 			return nil
 		}
@@ -126,7 +150,7 @@ func scanBlocks[T any](ctx context.Context, log *blockLog, start int64, visit fu
 		if err := json.Unmarshal(data, &entry); err != nil {
 			return err
 		}
-		if err := visit(entry); err != nil {
+		if err := visit(entry, len(data)-1); err != nil {
 			return err
 		}
 	}

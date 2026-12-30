@@ -15,7 +15,7 @@ module github.com/bernardoforcillo/drops/pgxdriver
 go 1.25.0
 
 require (
-	github.com/bernardoforcillo/drops v0.10.0
+	github.com/bernardoforcillo/drops v0.10.1
 	github.com/jackc/pglogrepl v0.0.0-20261204222550-53adf47f3b05
 	github.com/jackc/pgx/v5 v5.14.1
 )

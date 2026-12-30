@@ -26,7 +26,7 @@ module github.com/bernardoforcillo/drops/cmd/drops
 go 1.26.0
 
 require (
-	github.com/bernardoforcillo/drops v0.10.0
+	github.com/bernardoforcillo/drops v0.10.1
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/tools v0.54.0
 )

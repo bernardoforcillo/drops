@@ -14,8 +14,8 @@ jobs:
     name: go mod tidy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.24'
           check-latest: true
@@ -46,8 +46,8 @@ jobs:
       matrix:
         go: ['1.22', '1.23', '1.24']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
           check-latest: true
@@ -77,8 +77,8 @@ jobs:
     name: cli module
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           # drops lint also loads the integration module, and refuses one
           # whose go directive is newer than the Go it was built with.
@@ -159,8 +159,8 @@ jobs:
         image: qdrant/qdrant:v1.12.1
         ports: ['6334:6333']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.24'
           check-latest: true
@@ -224,8 +224,8 @@ jobs:
       CGO_ENABLED: '0'
       DROPS_PG_DSN: postgres://drops:drops@localhost:5433/drops?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: adapters/iceberg/go.mod
           cache-dependency-path: adapters/iceberg/go.sum
@@ -240,8 +240,8 @@ jobs:
       run:
         working-directory: adapters/gocloud
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: adapters/gocloud/go.mod
           cache-dependency-path: adapters/gocloud/go.sum
@@ -263,8 +263,8 @@ jobs:
     name: pgx driver module
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.25'
           check-latest: true
@@ -303,8 +303,8 @@ jobs:
       matrix:
         pkg: ['.', './pg', './mysql', './sqlite', './clickhouse']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.24'
           check-latest: true
@@ -328,7 +328,7 @@ jobs:
       # that made it red is gone with the runner.
       - name: keep the crashing input
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashers-${{ strategy.job-index }}
           path: '**/testdata/fuzz/**'
@@ -339,8 +339,8 @@ jobs:
     name: staticcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.24'
           check-latest: true
@@ -358,20 +358,20 @@ jobs:
     name: golangci-lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.24'
           check-latest: true
           cache: true
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: latest
       # cmd/drops used to be linted as part of the root module. It is
       # its own module now, so ./... no longer reaches it and it needs
       # naming — the linter's coverage should not have quietly shrunk
       # when the directory moved out.
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: latest
           working-directory: cmd/drops
@@ -380,14 +380,14 @@ jobs:
       # accumulated in its harness because no job was looking. staticcheck
       # and govulncheck below already scan all three; this is the linter
       # catching up with them.
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: latest
           working-directory: integration
       # The fourth module, named for the same reason the third was: a
       # linter's coverage should not depend on which directories
       # somebody remembered.
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: latest
           working-directory: pgxdriver
@@ -397,8 +397,8 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           # The findings are Go standard-library advisories, and the
           # current ones are fixed only in the 1.26.x series (1.25.14 is

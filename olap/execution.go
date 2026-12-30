@@ -6,7 +6,7 @@ import (
 )
 
 // Report describes one execution, including a failed one. Memory is the
-// estimated retained state. Disk I/O counts payload bytes, not filesystem
+// estimated retained state. Disk I/O counts index and value reads and writes, not filesystem
 // metadata. Operator durations include time spent in their inputs.
 type Report struct {
 	Duration        time.Duration
@@ -22,6 +22,7 @@ type OperatorStats struct {
 	InputRows, OutputRows   int64
 	PeakMemoryBytes         int64
 	BytesRead, BytesWritten int64
+	SpillFiles              int
 	Spilled                 bool
 	Duration                time.Duration
 }

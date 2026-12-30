@@ -1,12 +1,10 @@
 package olap
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 )
 
@@ -69,6 +67,7 @@ type workspace struct {
 	dir          string
 	bytes, limit int64
 	op           *operator
+	files        [partitionCount]*partition
 }
 
 func (op *operator) workspace() (*workspace, error) {
@@ -86,15 +85,13 @@ func (op *operator) workspace() (*workspace, error) {
 
 func (w *workspace) close() error {
 	w.op.query.disk -= w.bytes
-	return os.RemoveAll(w.dir)
-}
-
-func keyPath[K comparable](w *workspace, key K) (string, error) {
-	data, err := encode(key)
-	if err != nil {
-		return "", err
+	var err error
+	for _, p := range w.files {
+		if p != nil {
+			err = errors.Join(err, p.file.Close())
+		}
 	}
-	return filepath.Join(w.dir, fmt.Sprintf("%x", sha256.Sum256(data))), nil
+	return errors.Join(err, os.RemoveAll(w.dir))
 }
 
 func (w *workspace) reserve(delta int64) error {

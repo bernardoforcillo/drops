@@ -25,7 +25,7 @@ limit memory use during the callback.
 Install both modules with Go 1.26 or newer.
 
 ```sh
-go get github.com/bernardoforcillo/drops@v0.9.0 github.com/bernardoforcillo/drops/adapters/gocloud@v0.9.0
+go get github.com/bernardoforcillo/drops@v0.10.0 github.com/bernardoforcillo/drops/adapters/gocloud@v0.10.0
 go get github.com/duckdb/duckdb-go/v2@v2.20001.0
 ```
 

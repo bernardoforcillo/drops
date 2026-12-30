@@ -406,8 +406,8 @@ Three things follow, and all three are the bill:
   first and tells you to `go get github.com/jackc/pgx/v5`; nothing
   else the CLI does is affected.
 - **The CLI needs a newer toolchain than the library.** drops itself
-  still builds on Go 1.22. `cmd/drops` follows pgx, which requires
-  1.25.
+  still builds on Go 1.22. `cmd/drops` follows `x/tools`, which requires
+  1.26.
 - **Releasing it takes an extra step.** See below.
 
 ### Cutting a release

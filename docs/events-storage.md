@@ -123,7 +123,7 @@ run `storagetest.Check(t, store)` on an isolated store.
 
 [adapters/gocloud](../adapters/gocloud) is a separate Go 1.26 module.
 The main module still targets Go 1.22 and has no external dependencies.
-Install it with `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.9.0`.
+Install it with `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.10.0`.
 From the checkout run `cd adapters/gocloud && go test ./...` to test the adapter.
 
 Supply an already configured Go Cloud bucket (for example S3, a compatible

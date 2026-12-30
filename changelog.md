@@ -8,17 +8,29 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+See the [upgrade guide](docs/README.md#upgrading-to-0100).
+
 ### Added
 
-- Set `Workers` on an `olap.Plan` or `olap.Join` to run it on several
-  cores. Results and order do not change. Spilling budgets still use one
-  goroutine. See [parallel execution](olap/README.md#parallel-execution).
+- Group, join and rank rows from any Drops query, Go slice or stream with
+  the new [`olap` package](olap/README.md). It has typed plans, inner and
+  left joins, and per-operator reports from `Analyze`.
+- Set a memory budget on a plan and its joins. With a spill directory,
+  state that does not fit moves to temporary files, with an optional disk
+  limit. `BlockSpill` and `Unordered` use faster sequential files.
+- Set `Workers` on a plan or join to run it on several cores. Results and
+  their order do not change. Spilling budgets still use one goroutine. See
+  [parallel execution](olap/README.md#parallel-execution).
+- The optional [Iceberg module](adapters/iceberg/README.md) scans Apache
+  Iceberg tables as a Drops row source. It requires Go 1.26.3.
 
 ### Changed
 
-- OLAP memory budgets size flat rows without encoding them to JSON. The
-  estimates do not change. Joins and groups allocate less memory, with or
-  without a budget.
+- Update the dependencies of every optional module. The core still has none.
+- Building the `drops` CLI requires Go 1.26. The `pgxdriver` module still
+  supports Go 1.25.
 
 ## [0.9.0] - 2026-12-26
 

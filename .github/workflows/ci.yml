@@ -203,6 +203,36 @@ jobs:
         # servers are already paid for by then.
         run: go test ./... -race -count=1 -v
 
+  iceberg:
+    name: OLAP with PostgreSQL and Iceberg
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: adapters/iceberg
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: drops
+          POSTGRES_PASSWORD: drops
+          POSTGRES_DB: drops
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -U drops -d drops"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      CGO_ENABLED: '0'
+      DROPS_PG_DSN: postgres://drops:drops@localhost:5433/drops?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: adapters/iceberg/go.mod
+          cache-dependency-path: adapters/iceberg/go.sum
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go test ./... -count=1 -v
+
   gocloud:
     name: Optional Go Cloud adapters
     runs-on: ubuntu-latest

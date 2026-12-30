@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sort"
 
 	"github.com/bernardoforcillo/drops"
 )
@@ -69,14 +70,17 @@ var ErrGroupLimit = errors.New("olap: group limit exceeded")
 // filters input rows. Having filters completed groups. Compare orders the
 // result using the slices.SortStableFunc convention. Zero limits are unbounded.
 type Plan[T any, K comparable, A any] struct {
-	Budget    Budget
-	Where     func(T) bool
-	Key       func(T) K
-	Add       func(*A, T) error
-	Having    func(Group[K, A]) bool
-	Compare   func(Group[K, A], Group[K, A]) int
-	MaxGroups int
-	Limit     int
+	// BlockSpill batches overflow rows by key. Add must be independent
+	// across keys and input rows must round-trip through JSON.
+	BlockSpill bool
+	Budget     Budget
+	Where      func(T) bool
+	Key        func(T) K
+	Add        func(*A, T) error
+	Having     func(Group[K, A]) bool
+	Compare    func(Group[K, A], Group[K, A]) int
+	MaxGroups  int
+	Limit      int
 }
 
 // Run consumes sources in order into a single set of groups. It returns no
@@ -154,7 +158,23 @@ func (p Plan[T, K, A]) finish(ctx context.Context, groups []Group[K, A]) ([]Grou
 	if p.Having != nil {
 		groups = slices.DeleteFunc(groups, func(g Group[K, A]) bool { return !p.Having(g) })
 	}
-	if p.Compare != nil {
+	if p.Compare != nil && p.Limit > 0 && p.Limit < len(groups)/2 && p.Limit <= 128 {
+		// Keep the earliest ties and avoid sorting the entire input.
+		best := slices.Clone(groups[:p.Limit])
+		slices.SortStableFunc(best, p.Compare)
+		for i, candidate := range groups[p.Limit:] {
+			if i%1024 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if p.Compare(candidate, best[len(best)-1]) >= 0 {
+				continue
+			}
+			at := sort.Search(len(best), func(i int) bool { return p.Compare(candidate, best[i]) < 0 })
+			copy(best[at+1:], best[at:])
+			best[at] = candidate
+		}
+		groups = best
+	} else if p.Compare != nil {
 		slices.SortStableFunc(groups, p.Compare)
 	}
 	if p.Limit > 0 && len(groups) > p.Limit {

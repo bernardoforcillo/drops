@@ -37,7 +37,11 @@ func charge[T any](value T) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("olap: size value: %w", err)
 	}
-	return 32 + int64(reflect.TypeFor[T]().Size()) + int64(len(data)), nil
+	return encodedCharge[T](len(data)), nil
+}
+
+func encodedCharge[T any](length int) int64 {
+	return 32 + int64(reflect.TypeFor[T]().Size()) + int64(length)
 }
 
 func measure[T any](op *operator, value T) (int64, error) {

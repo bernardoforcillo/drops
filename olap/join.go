@@ -10,6 +10,8 @@ import (
 // A false key match represents SQL NULL. Project gets nil for unmatched
 // rows in a left join. Matches keep left order and then right order.
 type Join[L, R any, K comparable, O any] struct {
+	// Unordered permits block joins to emit matches in partition order.
+	Unordered bool
 	LeftKey   func(L) (K, bool)
 	RightKey  func(R) (K, bool)
 	Project   func(L, *R) O
@@ -46,11 +48,13 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 		defer op.finish()
 		index := make(map[K][]R)
 		var disk *workspace
+		var blocks blockSet
 		defer func() {
 			if disk != nil {
-				err = errors.Join(err, disk.close())
+				err = errors.Join(err, blocks.close(), disk.close())
 			}
 		}()
+		batched := j.Unordered
 		spill := func() error {
 			var err error
 			disk, err = op.workspace()
@@ -62,7 +66,7 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if err := appendMatch(disk, match[K, R]{k, r}); err != nil {
+					if err := storeMatch(disk, &blocks, batched, match[K, R]{k, r}); err != nil {
 						return err
 					}
 				}
@@ -81,6 +85,9 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 				return nil
 			}
 			entry := match[K, R]{key, row}
+			if disk != nil && batched {
+				return appendMatchBlock(&blocks, disk, "right", entry)
+			}
 			if budget.MemoryBytes > 0 || q.measure {
 				size, err := measure(op, entry)
 				if err != nil {
@@ -100,7 +107,7 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 					}
 				}
 				if disk != nil {
-					return appendMatch(disk, entry)
+					return storeMatch(disk, &blocks, batched, entry)
 				}
 			}
 			index[key] = append(index[key], row)
@@ -109,6 +116,12 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 		if err != nil {
 			return err
 		}
+		if batched && disk != nil {
+			return j.probeBlocks(ctx, disk, &blocks, left, visit)
+		}
+		// If a downstream operator evicts an index mid-probe, retain
+		// the original probe order and resume with indexed lookups.
+		batched = false
 		if disk == nil && op.held > 0 && budget.SpillDir != "" {
 			op.spill = spill
 		}
@@ -147,7 +160,10 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 	}
 }
 
-func appendMatch[K comparable, R any](disk *workspace, entry match[K, R]) error {
+func storeMatch[K comparable, R any](disk *workspace, blocks *blockSet, batched bool, entry match[K, R]) error {
+	if batched {
+		return appendMatchBlock(blocks, disk, "right", entry)
+	}
 	c, err := lookup(disk, entry.Key, true)
 	if err != nil {
 		return err

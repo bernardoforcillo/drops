@@ -15,10 +15,11 @@ type ranked[K comparable, A any] struct {
 func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []Stream[T]) (result []Group[K, A], err error) {
 	groups := make(map[K]ranked[K, A])
 	var disk *workspace
+	var blocks blockSet
 	count := 0
 	defer func() {
 		if disk != nil {
-			if cleanupErr := disk.close(); cleanupErr != nil {
+			if cleanupErr := errors.Join(blocks.close(), disk.close()); cleanupErr != nil {
 				result = nil
 				err = errors.Join(err, cleanupErr)
 			}
@@ -33,6 +34,9 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 			return nil
 		}
 		key := p.Key(row)
+		if disk != nil && p.BlockSpill {
+			return appendGroup(&blocks, disk, groupBlock[T, K, A]{Key: key, Ordinal: int(op.stats.InputRows), Row: &row})
+		}
 		entry, exists := groups[key]
 		var previous int64
 		var location chain
@@ -99,6 +103,12 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if p.BlockSpill {
+				if err := appendGroup(&blocks, disk, groupBlock[T, K, A]{Key: item.Group.Key, Ordinal: item.Ordinal, State: &item.Group.Value}); err != nil {
+					return err
+				}
+				continue
+			}
 			location, err := lookup(disk, item.Group.Key, true)
 			if err != nil {
 				return err
@@ -114,6 +124,9 @@ func (p Plan[T, K, A]) runBounded(ctx context.Context, op *operator, sources []S
 		return nil, err
 	}
 	if disk != nil {
+		if p.BlockSpill {
+			return p.replay(ctx, op, &blocks)
+		}
 		return p.readSpill(ctx, disk)
 	}
 	result = make([]Group[K, A], len(groups))
@@ -134,6 +147,18 @@ func saveGroup[K comparable, A any](location chain, entry ranked[K, A]) error {
 // Keep only the best Limit groups, breaking ties by first encounter.
 // With no limit the complete returned slice must fit the budget.
 func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[K, A], error) {
+	return p.rank(disk.op, func(visit func(ranked[K, A]) error) error {
+		return disk.walk(ctx, func(data []byte) error {
+			var entry ranked[K, A]
+			if err := json.Unmarshal(data, &entry); err != nil {
+				return err
+			}
+			return visit(entry)
+		})
+	})
+}
+
+func (p Plan[T, K, A]) rank(op *operator, read func(func(ranked[K, A]) error) error) ([]Group[K, A], error) {
 	var best []ranked[K, A]
 	compare := func(a, b ranked[K, A]) int {
 		if p.Compare != nil {
@@ -143,11 +168,7 @@ func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[
 		}
 		return a.Ordinal - b.Ordinal
 	}
-	err := disk.walk(ctx, func(data []byte) error {
-		var entry ranked[K, A]
-		if err := json.Unmarshal(data, &entry); err != nil {
-			return err
-		}
+	err := read(func(entry ranked[K, A]) error {
 		if p.Having != nil && !p.Having(entry.Group) {
 			return nil
 		}
@@ -160,7 +181,7 @@ func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[
 			if err != nil {
 				return err
 			}
-			if err := disk.op.retain(-old); err != nil {
+			if err := op.retain(-old); err != nil {
 				return err
 			}
 			best = best[:len(best)-1]
@@ -169,7 +190,7 @@ func (p Plan[T, K, A]) readSpill(ctx context.Context, disk *workspace) ([]Group[
 		if err != nil {
 			return err
 		}
-		if err := disk.op.retain(size); err != nil {
+		if err := op.retain(size); err != nil {
 			return err
 		}
 		best = slices.Insert(best, index, entry)

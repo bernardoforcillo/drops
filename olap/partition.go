@@ -53,12 +53,14 @@ func (p *partition) read(at int64, buf []byte) error {
 		return io.ErrUnexpectedEOF
 	}
 	n, err := p.file.ReadAt(buf, at)
+	p.disk.op.stats.ReadOps++
 	p.disk.op.stats.BytesRead += int64(n)
 	return err
 }
 
 func (p *partition) write(at int64, buf []byte) error {
 	n, err := p.file.WriteAt(buf, at)
+	p.disk.op.stats.WriteOps++
 	p.disk.op.stats.BytesWritten += int64(n)
 	return err
 }

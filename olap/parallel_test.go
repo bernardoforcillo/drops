@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,5 +257,25 @@ func BenchmarkWorkers(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// Large rows must hit the budget well before a full batch is retained.
+func TestParallelBudgetGranularity(t *testing.T) {
+	const size, limit = 64 << 10, 4 << 20
+	row := strings.Repeat("x", size)
+	source := olap.FromSlice(numbers(400)) // less than one batch per worker
+	var added atomic.Int64
+	plan := olap.Plan[int, int, string]{
+		Workers: 2,
+		Budget:  olap.Budget{MemoryBytes: limit},
+		Key:     func(i int) int { return i },
+		Add:     func(s *string, _ int) error { added.Add(1); *s = row; return nil },
+	}
+	if _, err := plan.Run(context.Background(), source); !errors.Is(err, olap.ErrMemoryBudget) {
+		t.Fatal(err)
+	}
+	if n := added.Load(); n > limit/size*5/4 {
+		t.Fatal("retained rows", n)
 	}
 }

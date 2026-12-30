@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 )
@@ -165,6 +166,15 @@ func fork(n int, run func(int) error) error {
 	return nil
 }
 
+// chargeQuantum bounds the state that all workers together can hold before it
+// reaches the budget, whatever the size of a row: one sixteenth of the limit.
+func chargeQuantum(limit int64, workers int) int64 {
+	if limit == 0 {
+		return math.MaxInt64
+	}
+	return limit / int64(16*workers)
+}
+
 type keyed[K comparable, T any] struct {
 	key K
 	row T
@@ -188,6 +198,7 @@ func (p Plan[T, K, A]) runParallel(ctx context.Context, op *operator, sources []
 			states[i].sizes = newSizer[ranked[K, A]](op)
 		}
 	}
+	quantum := chargeQuantum(op.budget.MemoryBytes, p.Workers)
 	var count atomic.Int64
 	workers := newLanes(p.Workers, func(lane int, batch []keyed[K, T]) *failure {
 		if err := ctx.Err(); err != nil {
@@ -219,6 +230,12 @@ func (p Plan[T, K, A]) runParallel(ctx context.Context, op *operator, sources []
 				}
 				delta += size - live.size
 				live.size = size
+				if delta > quantum {
+					if err := op.retain(delta); err != nil {
+						return &failure{item.seq, err}
+					}
+					delta = 0
+				}
 			}
 		}
 		if delta != 0 {
@@ -326,6 +343,7 @@ func (j Join[L, R, K, O]) buildParallel(ctx context.Context, op *operator, right
 	if q := op.query.budget.MemoryBytes; q > 0 && (limit == 0 || q < limit) {
 		limit = q
 	}
+	quantum := chargeQuantum(limit, j.Workers)
 	parts := make([]*joinIndex[K, R], j.Workers)
 	sizes := make([]*sizer[match[K, R]], j.Workers)
 	for i := range parts {
@@ -349,7 +367,13 @@ func (j Join[L, R, K, O]) buildParallel(ctx context.Context, op *operator, right
 				if err != nil {
 					return &failure{item.seq, err}
 				}
-				delta += size
+				// Charge a row before the index retains it.
+				if delta += size; delta > quantum {
+					if err := op.retain(delta); err != nil {
+						return &failure{item.seq, err}
+					}
+					delta = 0
+				}
 			}
 			parts[lane].add(item.key, item.row)
 		}

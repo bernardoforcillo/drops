@@ -82,8 +82,9 @@ concurrently. `Add` is never called concurrently for the same key. Sources,
 goroutine. A panic in a worker is raised again on that goroutine. A join
 buffers up to 512 probe rows per worker before it emits their matches.
 
-Memory budgets apply to the workers together and are checked once per
-batch. A budget with a spill directory runs on one goroutine. Before Go
+Memory budgets apply to the workers together. Uncharged state stays below
+one sixteenth of the limit. Rows queued between goroutines, up to 3,072
+per worker, are not charged, so allow for them when rows are large. A budget with a spill directory runs on one goroutine. Before Go
 1.24 only string and common integer keys are spread over the workers.
 
 ## Optional budgets

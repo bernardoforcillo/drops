@@ -88,6 +88,24 @@ superseded aggregate values, and returns
 `olap.ErrDiskBudget` when exceeded. Temporary files are removed upon
 completion, cancellation or error.
 
+### Sequential block spill
+
+Set `plan.BlockSpill = true` to append overflow rows to buffered
+partitions. The engine saves the existing accumulators, then processes one
+partition at a time. If a partition fills the budget, it appends deferred
+keys for another pass. Updates for each key retain their original order.
+The reducer must be independent across keys. Rows, keys and states must
+round-trip through JSON. An oversized partition can require multiple
+passes, which count towards the disk limit.
+
+Set `join.Unordered = true` when the caller can accept a different output
+order. On build overflow the join partitions both sides, then indexes
+bounded chunks of probe rows while streaming the matching build partition.
+This keeps a hot build key out of the in-memory index. It can use up to
+32 files per side. Use an explicit tie breaker for rankings. The default
+join preserves left order and duplicate order. A downstream eviction
+after probing begins still uses the ordered index.
+
 The memory budget estimates retained state using the inline Go value,
 its JSON encoding and a fixed allowance per entry. It excludes caller
 memory, source buffers, transient allocations and runtime overhead.
@@ -103,14 +121,31 @@ groups, breaking ties by first appearance.
 `Analyze` executes the plan once and returns the same results as `Run`
 plus a report, including on failure. The report tracks peak combined
 memory and disk usage. Each operator reports its input and output rows,
-peak retained memory, spill flag, file count, bytes read and written, and elapsed
+peak retained memory, spill flag, file count, bytes and I/O counts, and elapsed
 time including its inputs. A join counts both sides. A group counts
 rows before filtering and groups after the limit. The report covers
 the Go operators, with database and catalog work included in timing.
 Unbounded analysis also estimates memory. For types without a JSON
 encoding it counts only inline values and the entry allowance.
+Use `olap.AnalyzeStream` to profile a join without an aggregate. I/O
+counts are file reads and writes issued by the engine. They exclude
+filesystem metadata and may differ from physical disk operations.
 
 ## Benchmark
+
+The block benchmark measures the join, aggregation and complete query
+separately. Set the input size and run three samples per distribution.
+
+```sh
+DROPS_OLAP_BENCH_KEYS=1000000 go test ./olap -run '^$' -bench '^BenchmarkBlockSpill$' -benchmem -benchtime=1x -count=3
+```
+
+The spill budget is eight bytes per input key, or 8,000,000 bytes for a
+million rows per side. Compare median times for each mode. For process
+peak memory, run each case in a fresh process and record the operating
+system's peak resident memory. This includes inputs, setup and the
+untimed verification run. The report's peak state covers retained
+operator data only.
 
 From the repository root, run the same join, group and top-10 query
 with no budget, a budget large enough for memory and a budget that

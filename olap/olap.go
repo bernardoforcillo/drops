@@ -69,14 +69,17 @@ var ErrGroupLimit = errors.New("olap: group limit exceeded")
 // filters input rows. Having filters completed groups. Compare orders the
 // result using the slices.SortStableFunc convention. Zero limits are unbounded.
 type Plan[T any, K comparable, A any] struct {
-	Budget    Budget
-	Where     func(T) bool
-	Key       func(T) K
-	Add       func(*A, T) error
-	Having    func(Group[K, A]) bool
-	Compare   func(Group[K, A], Group[K, A]) int
-	MaxGroups int
-	Limit     int
+	// BlockSpill batches overflow rows by key. Add must be independent
+	// across keys and input rows must round-trip through JSON.
+	BlockSpill bool
+	Budget     Budget
+	Where      func(T) bool
+	Key        func(T) K
+	Add        func(*A, T) error
+	Having     func(Group[K, A]) bool
+	Compare    func(Group[K, A], Group[K, A]) int
+	MaxGroups  int
+	Limit      int
 }
 
 // Run consumes sources in order into a single set of groups. It returns no

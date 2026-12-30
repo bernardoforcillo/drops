@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"os"
 )
 
 // Join builds an equality index on the right input and streams the left.
@@ -130,7 +128,7 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 				return visit(j.Project(row, &r))
 			}
 			if valid && disk != nil {
-				if err := readMatches(disk, key, emit); err != nil {
+				if err := readMatches(ctx, disk, key, emit); err != nil {
 					return err
 				}
 			} else if valid {
@@ -150,7 +148,7 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 }
 
 func appendMatch[K comparable, R any](disk *workspace, entry match[K, R]) error {
-	path, err := keyPath(disk, entry.Key)
+	c, err := lookup(disk, entry.Key, true)
 	if err != nil {
 		return err
 	}
@@ -158,41 +156,24 @@ func appendMatch[K comparable, R any](disk *workspace, entry match[K, R]) error 
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	if err := disk.reserve(int64(len(data))); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	n, err := file.Write(data)
-	disk.op.stats.BytesWritten += int64(n)
-	return errors.Join(err, file.Close())
+	return c.put(data, true)
 }
 
-func readMatches[K comparable, R any](disk *workspace, key K, emit func(R) error) error {
-	path, err := keyPath(disk, key)
+func readMatches[K comparable, R any](ctx context.Context, disk *workspace, key K, emit func(R) error) error {
+	c, err := lookup(disk, key, false)
 	if err != nil {
 		return err
 	}
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	decoder := json.NewDecoder(file)
-	defer func() { disk.op.stats.BytesRead += decoder.InputOffset() }()
-	for {
-		var item match[K, R]
-		err := decoder.Decode(&item)
-		if errors.Is(err, io.EOF) {
-			return nil
+	for at := c.first; at != 0; {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		data, next, err := c.part.value(at)
 		if err != nil {
+			return err
+		}
+		var item match[K, R]
+		if err := json.Unmarshal(data, &item); err != nil {
 			return err
 		}
 		if item.Key != key {
@@ -201,5 +182,7 @@ func readMatches[K comparable, R any](disk *workspace, key K, emit func(R) error
 		if err := emit(item.Row); err != nil {
 			return err
 		}
+		at = next
 	}
+	return nil
 }

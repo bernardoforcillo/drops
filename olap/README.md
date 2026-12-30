@@ -78,9 +78,13 @@ top, report, err := plan.Analyze(ctx, sales)
 The plan shares the limit across the aggregate and its nested joins.
 A join with its own budget also enforces that local limit. With a spill
 directory, the engine can move a live join index or group state to
-private temporary files on overflow. The directory must exist. One file
-per distinct key favors small workloads with inexpensive local I/O.
-An optional disk limit counts file contents and returns
+private temporary files on overflow. The directory must exist. Each
+spilling operator opens up to 32 hash partitions, independent of the
+number of keys. Each file has a 32 KiB index. A lookup follows the
+bucket's key chain. Duplicate join values are linked in input order,
+so a hot key can be streamed without loading its whole partition.
+An optional disk limit counts file contents, including indexes and
+superseded aggregate values, and returns
 `olap.ErrDiskBudget` when exceeded. Temporary files are removed upon
 completion, cancellation or error.
 
@@ -99,12 +103,31 @@ groups, breaking ties by first appearance.
 `Analyze` executes the plan once and returns the same results as `Run`
 plus a report, including on failure. The report tracks peak combined
 memory and disk usage. Each operator reports its input and output rows,
-peak retained memory, spill flag, bytes read and written, and elapsed
+peak retained memory, spill flag, file count, bytes read and written, and elapsed
 time including its inputs. A join counts both sides. A group counts
 rows before filtering and groups after the limit. The report covers
 the Go operators, with database and catalog work included in timing.
 Unbounded analysis also estimates memory. For types without a JSON
 encoding it counts only inline values and the entry allowance.
+
+## Benchmark
+
+From the repository root, run the same join, group and top-10 query
+with no budget, a budget large enough for memory and a budget that
+forces spill. The default uses 16,384 build and probe rows each.
+The skewed case assigns half the build rows to one key.
+
+```sh
+go test ./olap -run '^$' -bench '^BenchmarkPartitionedSpill$' -benchmem -benchtime=1x -count=3
+DROPS_OLAP_BENCH_KEYS=1000000 go test ./olap -run '^$' -bench '^BenchmarkPartitionedSpill$/^uniform$' -benchmem -benchtime=1x
+```
+
+In PowerShell set `$env:DROPS_OLAP_BENCH_KEYS = '1000000'` before the
+second command. The benchmark checks the ranking against the unbounded
+result. It times `Run` and collects peak estimated state, disk usage,
+files and I/O from a separate `Analyze` execution. Go's `B/op` reports
+total allocation over an iteration, not the peak retained state. Disk
+results depend on the filesystem backing the temporary directory.
 
 See the [PostgreSQL and Iceberg test](../adapters/iceberg/query_test.go)
 for a revenue query with a shared budget and an explicit tie breaker.

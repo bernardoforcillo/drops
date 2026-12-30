@@ -1,6 +1,7 @@
 package drops_test
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/olap"
 )
 
 // The scan layer is what every dialect funnels through, and most of
@@ -129,6 +131,33 @@ func TestAllReturnsTypedProjection(t *testing.T) {
 	want := []projection{{"ada", 3}, {"grace", 7}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestOLAPAcrossSources(t *testing.T) {
+	ctx := context.Background()
+	src := query(t, []string{"author", "posts"},
+		[]driver.Value{"ada", int64(3)},
+		[]driver.Value{"grace", int64(7)},
+		[]driver.Value{"ada", int64(-1)},
+	)
+	plan := olap.Plan[projection, string, int64]{
+		Where:   func(p projection) bool { return p.Posts > 0 },
+		Key:     func(p projection) string { return p.Author },
+		Add:     func(total *int64, p projection) error { *total += p.Posts; return nil },
+		Having:  func(g olap.Group[string, int64]) bool { return g.Value >= 5 },
+		Compare: func(a, b olap.Group[string, int64]) int { return cmp.Compare(b.Value, a.Value) },
+		Limit:   1,
+	}
+	input := olap.FromRows[projection](src)
+	other := olap.FromSlice([]projection{{"ada", 5}, {"lin", 2}})
+	groups, err := plan.Run(ctx, input, other)
+	if err != nil || len(groups) != 1 || groups[0].Key != "ada" || groups[0].Value != 8 {
+		t.Fatal(groups, err)
+	}
+	plan.MaxGroups = 1
+	if groups, err := plan.Run(ctx, input); !errors.Is(err, olap.ErrGroupLimit) || groups != nil {
+		t.Fatal(groups, err)
 	}
 }
 

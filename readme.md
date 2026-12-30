@@ -61,6 +61,10 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   memory in front of redis). Backfills L1 on L2 hits, caps local
   staleness with `L1TTL`, and offers `GetOrLoad` with singleflight
   stampede protection. Zero deps; nests (an L2 can be another tiered).
+- **`drops/olap`** — [typed streaming analytics](olap/README.md) over
+  SQL queries, Go values and optional [Iceberg scans](adapters/iceberg/README.md).
+  Join, filter, group and rank rows across sources with optional memory
+  budgets and temporary disk storage.
 - **`drops/otel`** — OpenTelemetry spans + RED metrics built from the
   `drops.Hook` stream via small OTel-shaped interfaces (no OTel import;
   a ~10-line adapter bridges the real SDK). One instrumentation covers

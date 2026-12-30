@@ -1,0 +1,105 @@
+package olap
+
+import (
+	"context"
+	"time"
+)
+
+// Report describes one execution, including a failed one. Memory is the
+// estimated retained state. Disk I/O counts payload bytes, not filesystem
+// metadata. Operator durations include time spent in their inputs.
+type Report struct {
+	Duration        time.Duration
+	PeakMemoryBytes int64
+	PeakDiskBytes   int64
+	Operators       []OperatorStats
+}
+
+// OperatorStats describes a single invocation. A join counts both inputs.
+// A group counts input rows before Where and output groups after Limit.
+type OperatorStats struct {
+	Name                    string
+	InputRows, OutputRows   int64
+	PeakMemoryBytes         int64
+	BytesRead, BytesWritten int64
+	Spilled                 bool
+	Duration                time.Duration
+}
+
+type executionKey struct{}
+
+type execution struct {
+	budget       Budget
+	measure      bool
+	report       Report
+	memory, disk int64
+	active       []*operator
+}
+
+type operator struct {
+	query   *execution
+	budget  Budget
+	stats   OperatorStats
+	started time.Time
+	held    int64
+	spill   func() error
+}
+
+func (q *execution) start(name string, budget Budget) *operator {
+	op := &operator{query: q, budget: budget, stats: OperatorStats{Name: name}, started: time.Now()}
+	q.active = append(q.active, op)
+	return op
+}
+
+func (op *operator) finish() {
+	q := op.query
+	q.memory -= op.held
+	op.held = 0
+	op.stats.Duration = time.Since(op.started)
+	q.report.Operators = append(q.report.Operators, op.stats)
+	q.active = q.active[:len(q.active)-1]
+}
+
+// Try to release a live join index before spilling the consuming aggregate.
+// A query without storage fails as soon as the combined state is too large.
+func (op *operator) retain(delta int64) error {
+	q := op.query
+	limit := q.budget.MemoryBytes
+	if op.budget.MemoryBytes > 0 && delta > op.budget.MemoryBytes-op.held {
+		return ErrMemoryBudget
+	}
+	if limit > 0 && delta > limit-q.memory {
+		if q.budget.SpillDir == "" {
+			return ErrMemoryBudget
+		}
+		for _, other := range q.active {
+			if other == op || other.spill == nil {
+				continue
+			}
+			if err := other.spill(); err != nil {
+				return err
+			}
+			if delta <= limit-q.memory {
+				break
+			}
+		}
+		if delta > limit-q.memory {
+			return ErrMemoryBudget
+		}
+	}
+	q.memory += delta
+	op.held += delta
+	op.stats.PeakMemoryBytes = max(op.stats.PeakMemoryBytes, op.held)
+	q.report.PeakMemoryBytes = max(q.report.PeakMemoryBytes, q.memory)
+	return nil
+}
+
+// Analyze runs the same plan as Run and returns per-operator statistics.
+// A nonzero plan budget is shared by all nested joins and the aggregate.
+func (p Plan[T, K, A]) Analyze(ctx context.Context, sources ...Stream[T]) ([]Group[K, A], Report, error) {
+	q := &execution{budget: p.Budget, measure: true}
+	start := time.Now()
+	result, err := p.execute(ctx, q, sources)
+	q.report.Duration = time.Since(start)
+	return result, q.report, err
+}

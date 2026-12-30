@@ -136,6 +136,25 @@ func ScanOne(rows Rows, dest any) error {
 	return rows.Err()
 }
 
+// Each streams a typed projection through visit using the same mapping as All.
+// It closes the cursor on exhaustion, cancellation or the first callback error.
+func Each[T any](ctx context.Context, src RowSource, visit func(T) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rows, err := src.Rows(ctx)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return scanEach(rows, reflect.TypeOf((*T)(nil)).Elem(), func(value reflect.Value) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return visit(value.Interface().(T))
+	})
+}
+
 // ScanAll consumes every row from rows into dest, a non-nil pointer to
 // a slice of structs, *structs or — for a single-column result —
 // scalars. Mapping rules are those of ScanOne.
@@ -150,11 +169,17 @@ func ScanAll(rows Rows, dest any) error {
 	if slice.Kind() != reflect.Slice {
 		return fmt.Errorf("drops: ScanAll requires a pointer to slice, got *%s", slice.Kind())
 	}
+	return scanEach(rows, slice.Type().Elem(), func(value reflect.Value) error {
+		slice.Set(reflect.Append(slice, value))
+		return nil
+	})
+}
+
+func scanEach(rows Rows, elemType reflect.Type, visit func(reflect.Value) error) error {
 	cols, err := rows.Columns()
 	if err != nil {
 		return err
 	}
-	elemType := slice.Type().Elem()
 	if isScalarDest(elemType) {
 		if len(cols) > 1 {
 			return fmt.Errorf("drops: ScanAll into *[]%s needs a single-column result, got %d columns %v",
@@ -165,7 +190,9 @@ func ScanAll(rows Rows, dest any) error {
 			if err := rows.Scan(ptr.Interface()); err != nil {
 				return err
 			}
-			slice.Set(reflect.Append(slice, ptr.Elem()))
+			if err := visit(ptr.Elem()); err != nil {
+				return err
+			}
 		}
 		return rows.Err()
 	}
@@ -183,10 +210,12 @@ func ScanAll(rows Rows, dest any) error {
 		if err := scanRowInto(rows, ptr.Elem(), cols, fields); err != nil {
 			return err
 		}
+		value := ptr.Elem()
 		if isPtr {
-			slice.Set(reflect.Append(slice, ptr))
-		} else {
-			slice.Set(reflect.Append(slice, ptr.Elem()))
+			value = ptr
+		}
+		if err := visit(value); err != nil {
+			return err
 		}
 	}
 	return rows.Err()

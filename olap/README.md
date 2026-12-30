@@ -1,0 +1,116 @@
+# OLAP over typed streams
+
+A plan groups data from one or more sources in Go. It accepts a Drops
+SELECT builder, an [Iceberg scan](../adapters/iceberg/README.md), a slice
+of Go values or a custom stream. A stream calls the visitor for each row
+and stops on the first error. The core module has no external dependencies.
+
+```go
+type Sale struct {
+    Region string
+    Cents  int64
+}
+
+plan := olap.Plan[Sale, string, int64]{
+    Where: func(s Sale) bool { return s.Cents > 0 },
+    Key:   func(s Sale) string { return s.Region },
+    Add: func(total *int64, s Sale) error {
+        *total += s.Cents
+        return nil
+    },
+    Compare: func(a, b olap.Group[string, int64]) int {
+        return cmp.Compare(b.Value, a.Value)
+    },
+    MaxGroups: 10_000,
+    Limit:     10,
+}
+top, err := plan.Run(ctx, olap.FromRows[Sale](query), olap.FromSlice(pending))
+```
+
+The example imports `cmp` and `github.com/bernardoforcillo/drops/olap`.
+The query projects `region` and `cents`. Both inputs must represent
+distinct rows if a sale should count once. Use a composite struct key for
+multiple dimensions. Use `olap.Reduce` for one aggregate without a key.
+
+The engine reads each input once and holds one accumulator per group.
+It applies `Where` before grouping, then `Having`, stable ordering and
+`Limit`. Without a comparator groups follow first appearance. A zero
+limit is unbounded. `MaxGroups` stops a runaway aggregation with
+`ErrGroupLimit`. It counts groups before `Having` and `Limit`.
+Choose accumulator types and overflow and NULL handling in `Add`.
+
+## Joining sources
+
+The right input is indexed by key. Each left row emits one result per
+match, including duplicate matches. A false key flag means NULL. Set
+`LeftOuter: true` to receive unmatched rows with a nil right argument.
+
+```go
+type Order struct { CustomerID int64; Cents int64 }
+type Customer struct { ID int64; Country string }
+
+join := olap.Join[Order, Customer, int64, Sale]{
+    LeftKey: func(o Order) (int64, bool) { return o.CustomerID, true },
+    RightKey: func(c Customer) (int64, bool) { return c.ID, true },
+    Project: func(o Order, c *Customer) Sale {
+        return Sale{Region: c.Country, Cents: o.Cents}
+    },
+}
+sales := join.Stream(olap.FromRows[Order](orders), olap.FromRows[Customer](customers))
+top, err := plan.Run(ctx, sales)
+```
+
+## Optional budgets
+
+Set the budget on the plan. The default zero budget keeps the original
+in-memory execution path. A positive `MemoryBytes` without a spill
+directory returns `olap.ErrMemoryBudget` on overflow.
+
+```go
+plan.Budget = olap.Budget{
+    MemoryBytes: 64 << 20,
+    SpillDir:    tempDir,
+    DiskBytes:   1 << 30,
+}
+top, report, err := plan.Analyze(ctx, sales)
+```
+
+The plan shares the limit across the aggregate and its nested joins.
+A join with its own budget also enforces that local limit. With a spill
+directory, the engine can move a live join index or group state to
+private temporary files on overflow. The directory must exist. One file
+per distinct key favors small workloads with inexpensive local I/O.
+An optional disk limit counts file contents and returns
+`olap.ErrDiskBudget` when exceeded. Temporary files are removed upon
+completion, cancellation or error.
+
+The memory budget estimates retained state using the inline Go value,
+its JSON encoding and a fixed allowance per entry. It excludes caller
+memory, source buffers, transient allocations and runtime overhead.
+Budgeted values must be JSON-encodable. Disk mode requires
+lossless JSON round trips and stable value keys such as strings and
+integer IDs. Use exported fields. A lossy encoding returns
+`olap.ErrSpillValue`. A single entry and the returned groups must fit
+the budget. With a positive `Limit`, disk mode retains only the best
+groups, breaking ties by first appearance.
+
+## Execution report
+
+`Analyze` executes the plan once and returns the same results as `Run`
+plus a report, including on failure. The report tracks peak combined
+memory and disk usage. Each operator reports its input and output rows,
+peak retained memory, spill flag, bytes read and written, and elapsed
+time including its inputs. A join counts both sides. A group counts
+rows before filtering and groups after the limit. The report covers
+the Go operators, with database and catalog work included in timing.
+Unbounded analysis also estimates memory. For types without a JSON
+encoding it counts only inline values and the entry allowance.
+
+See the [PostgreSQL and Iceberg test](../adapters/iceberg/query_test.go)
+for a revenue query with a shared budget and an explicit tie breaker.
+
+Project and filter at the source when possible. A plan runs in process
+and does not impose a common transaction or snapshot on independent
+sources. When caching
+results with `cache.LoadJSON`, include all source revisions, tenant and
+plan parameters in the key.

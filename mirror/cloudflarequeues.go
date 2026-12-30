@@ -116,6 +116,14 @@ type ChangeEvent struct {
 
 	// At is when the mutation happened at the source, in RFC 3339.
 	At string `json:"at,omitempty"`
+
+	// Table is [Change.Table], when the source names one.
+	Table string `json:"table,omitempty"`
+
+	// Unchanged is [Change.Unchanged]: columns of an update that are
+	// not in Row because the source did not send them. A consumer
+	// keeps the values it already holds for them.
+	Unchanged []string `json:"unchanged,omitempty"`
 }
 
 // NewQueuesSink returns a [Sink] that publishes one message per
@@ -138,10 +146,12 @@ func NewQueuesSink(q *queues.Queue, opts ...QueuesOption) (*QueuesSink, error) {
 // defaultChangeEvent renders a change as a [ChangeEvent].
 func defaultChangeEvent(ch Change) (any, error) {
 	ev := ChangeEvent{
-		Op:      string(ch.Op),
-		Key:     ch.Key,
-		Row:     ch.Row,
-		Version: ch.Version,
+		Op:        string(ch.Op),
+		Key:       ch.Key,
+		Row:       ch.Row,
+		Version:   ch.Version,
+		Table:     ch.Table,
+		Unchanged: ch.Unchanged,
 	}
 	if !ch.At.IsZero() {
 		ev.At = ch.At.UTC().Format(time.RFC3339Nano)

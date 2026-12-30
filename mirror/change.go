@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -60,6 +61,30 @@ type Change struct {
 
 	// At is when the mutation happened at the source.
 	At time.Time
+
+	// Table names the source relation, for a change that arrives on a
+	// stream carrying more than one table. [LogicalSource] sets it to
+	// the [LogicalOptions.Tables] entry the relation matched, so
+	// "orders" or "public.orders" exactly as it was configured.
+	// [TableRouter] reads it to pick a sink.
+	//
+	// Empty means the source does not say. A sink that holds one table
+	// does not need it.
+	Table string `json:",omitempty"`
+
+	// Unchanged lists the columns of an [OpUpdate] whose values the
+	// source did not send. They are not in Row.
+	//
+	// PostgreSQL writes a large (TOASTed) value to the log only when
+	// an UPDATE changes it. When it does not, the log says "unchanged"
+	// and carries no value (see [pg.Unchanged]). A sink must keep the
+	// value it already stores for these columns: writing NULL, or the
+	// marker text, would corrupt the copy. [DuckDBSink] keeps them.
+	// [ClickHouseSink] and [QdrantSink] write whole rows, so they
+	// refuse such a change with [ErrUnchangedColumns]. Set the table's
+	// REPLICA IDENTITY to FULL ([pg.ReplicaIdentityFull]) when a sink
+	// needs every value on every update.
+	Unchanged []string `json:",omitempty"`
 }
 
 const (
@@ -182,6 +207,27 @@ func (c Change) Validate() error {
 	case OpInsert, OpUpdate, OpDelete:
 	default:
 		return errors.New("drops/mirror: unknown op " + string(c.Op))
+	}
+	if len(c.Unchanged) > 0 && c.Op != OpUpdate {
+		return fmt.Errorf("drops/mirror: %s of key %q lists unchanged columns; only an update can", c.Op, c.Key)
+	}
+	return nil
+}
+
+// ErrUnchangedColumns is returned by a sink that writes whole rows
+// when a change has [Change.Unchanged] columns. Such a sink cannot
+// keep a value it was not sent, and writing the row anyway would lose
+// that value.
+var ErrUnchangedColumns = errors.New("drops/mirror: change has unchanged columns the sink cannot preserve")
+
+// refuseUnchanged returns [ErrUnchangedColumns] for the first change
+// in the batch that has unchanged columns.
+func refuseUnchanged(sink string, changes []Change) error {
+	for _, ch := range changes {
+		if len(ch.Unchanged) > 0 {
+			return fmt.Errorf("%w: %s, key %q, columns %v (set REPLICA IDENTITY FULL on the source table, or use a sink that keeps stored values)",
+				ErrUnchangedColumns, sink, ch.Key, ch.Unchanged)
+		}
 	}
 	return nil
 }

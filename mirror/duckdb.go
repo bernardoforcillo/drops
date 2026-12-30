@@ -288,38 +288,75 @@ func (s *DuckDBSink) Name() string { return "duckdb:" + s.table.Name() }
 // stored version for a late, older write to lose against.
 func (s *DuckDBSink) VersionAware() bool { return true }
 
-// Apply upserts the batch as one statement.
+// Apply upserts the batch, in one statement per set of unchanged
+// columns (one statement when no change has any).
 //
 // Two changes to one key in a batch are collapsed to the one with the
 // higher version before the statement is built (the later one, on a
 // tie, since the batch is in source order): within a single INSERT,
 // DuckDB does not promise which of two conflicting rows it applies
 // last, and the version guard only compares against what was stored
-// before the statement began.
+// before the statement began. When the winner has [Change.Unchanged]
+// columns and the other change carries values for them, those values
+// fill the gap, because "unchanged" means "as the previous change left
+// it".
+//
+// A column in [Change.Unchanged] keeps the value the mirror already
+// stores: the DO UPDATE leaves it out. If the mirror has no row for the
+// key yet, the column is NULL until a later change sends it.
 func (s *DuckDBSink) Apply(ctx context.Context, changes []Change) error {
 	if len(changes) == 0 {
 		return nil
 	}
-	latest := make(map[string]int, len(changes))
+	latest := make(map[string]Change, len(changes))
 	order := make([]string, 0, len(changes))
-	for i, ch := range changes {
+	for _, ch := range changes {
 		if err := ch.Validate(); err != nil {
 			return err
 		}
-		j, seen := latest[ch.Key]
+		prev, seen := latest[ch.Key]
 		if !seen {
 			order = append(order, ch.Key)
-			latest[ch.Key] = i
+			latest[ch.Key] = ch
 			continue
 		}
-		if ch.Version >= changes[j].Version {
-			latest[ch.Key] = i
+		if ch.Version >= prev.Version {
+			latest[ch.Key] = fillUnchanged(ch, prev)
+		} else {
+			latest[ch.Key] = fillUnchanged(prev, ch)
 		}
 	}
 
-	ins := s.db.Insert(s.table)
+	// Group the keys by their unchanged columns. Each group needs its
+	// own DO UPDATE SET, so it is its own statement.
+	groups := make(map[string][]string)
+	var groupOrder []string
 	for _, key := range order {
-		ch := changes[latest[key]]
+		g := strings.Join(latest[key].Unchanged, "\x00")
+		if _, ok := groups[g]; !ok {
+			groupOrder = append(groupOrder, g)
+		}
+		groups[g] = append(groups[g], key)
+	}
+	for _, g := range groupOrder {
+		keys := groups[g]
+		if err := s.upsert(ctx, latest, keys, latest[keys[0]].Unchanged); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// upsert writes the collapsed changes of keys, which share the same
+// unchanged columns, as one INSERT … ON CONFLICT DO UPDATE.
+func (s *DuckDBSink) upsert(ctx context.Context, latest map[string]Change, keys []string, unchanged []string) error {
+	keep := make(map[string]bool, len(unchanged))
+	for _, name := range unchanged {
+		keep[name] = true
+	}
+	ins := s.db.Insert(s.table)
+	for _, key := range keys {
+		ch := latest[key]
 		vals := make([]duckdb.ColumnValue, 0, len(s.cols)+2)
 		for _, col := range s.cols {
 			v, err := s.valueFor(col, ch)
@@ -337,7 +374,7 @@ func (s *DuckDBSink) Apply(ctx context.Context, changes []Change) error {
 	}
 	set := make([]duckdb.ColumnValue, 0, len(s.cols)+1)
 	for _, col := range append(append([]*duckdb.Column{}, s.cols...), s.version, s.deleted) {
-		if col == s.key {
+		if col == s.key || keep[col.Name()] {
 			continue
 		}
 		set = append(set, duckdb.Assign(col, duckdb.Excluded(col)))
@@ -347,6 +384,30 @@ func (s *DuckDBSink) Apply(ctx context.Context, changes []Change) error {
 		DoUpdateSet(set...)
 	_, err := ins.Exec(ctx)
 	return err
+}
+
+// fillUnchanged returns winner with the unchanged columns that other
+// has values for filled in from other, and removed from the
+// unchanged list. A delete carries no values, so it fills nothing.
+func fillUnchanged(winner, other Change) Change {
+	if len(winner.Unchanged) == 0 || other.IsDelete() {
+		return winner
+	}
+	row := make(map[string]any, len(winner.Row)+len(winner.Unchanged))
+	for k, v := range winner.Row {
+		row[k] = v
+	}
+	var still []string
+	for _, name := range winner.Unchanged {
+		if v, ok := other.Row[name]; ok {
+			row[name] = v
+		} else {
+			still = append(still, name)
+		}
+	}
+	winner.Row = row
+	winner.Unchanged = still
+	return winner
 }
 
 // valueFor picks the value a column takes for one change. A delete

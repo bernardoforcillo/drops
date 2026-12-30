@@ -25,6 +25,23 @@ See the [upgrade guide](docs/README.md#upgrading-to-0100).
   [parallel execution](olap/README.md#parallel-execution).
 - The optional [Iceberg module](adapters/iceberg/README.md) scans Apache
   Iceberg tables as a Drops row source. It requires Go 1.26.3.
+- `pgxdriver` implements `pg.LogicalStreamer`: `pg.Stream` decodes
+  `pgoutput` over a replication connection, answers keepalives and
+  reports acknowledged positions. `Close` sends the last one.
+  `pgxdriver.CreateSlotWithSnapshot` keeps an exported snapshot alive for
+  the initial copy. See [streaming](docs/cdc.md#streaming).
+- `mirror.Change.Table` names the source table, and `mirror.NewTableRouter`
+  sends each change to that table's sink. One slot and one pump can feed
+  a mirror of several tables.
+
+### Fixed
+
+- An UPDATE that leaves a large (TOASTed) value alone no longer reaches
+  a sink as a NULL or a marker string. Decoders report `pg.Unchanged`,
+  `mirror.LogicalSource` lists the column in `Change.Unchanged`, and
+  `DuckDBSink` keeps the stored value. `ClickHouseSink` and `QdrantSink`
+  return `mirror.ErrUnchangedColumns` instead of writing the row. See
+  [large values](docs/cdc.md#large-values-an-update-did-not-change).
 
 ### Changed
 

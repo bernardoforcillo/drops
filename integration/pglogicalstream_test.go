@@ -338,6 +338,8 @@ func parseTuple(s string) map[string]any {
 		v := s[start:i]
 		if v == "null" {
 			out[name] = nil
+		} else if v == "unchanged-toast-datum" {
+			out[name] = pg.Unchanged
 		} else {
 			out[name] = v
 		}

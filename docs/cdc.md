@@ -165,20 +165,58 @@ type LogicalStreamer interface {
 }
 ```
 
-With pgx the adapter is short, because `pglogrepl` ships the protocol:
+`drops/pgxdriver` implements it. Each stream opens its own replication
+connection from the pool's settings and decodes `pgoutput`, the plugin
+built into PostgreSQL:
 
 ```go
-type pgxStreamer struct{ conn *pgconn.PgConn }   // dialled with replication=database
+db := pg.New(pgxdriver.New(pool))
 
-func (s pgxStreamer) StartReplication(ctx context.Context, slot string,
-    start uint64, args map[string]string) (pg.ReplicationStream, error) {
-    err := pglogrepl.StartReplication(ctx, s.conn, slot,
-        pglogrepl.LSN(start), pglogrepl.StartReplicationOptions{
-            PluginArgs: pluginArgs(args),
-        })
-    return &pgxStream{conn: s.conn}, err
-}
+// once, at deploy time
+_, err := db.Exec(ctx, `CREATE PUBLICATION mirror_docs FOR TABLE docs, tags
+    WITH (publish = 'insert, update, delete')`)
+_, err = pg.CreateSlot(ctx, db, "mirror_docs", pg.PluginPgOutput, false)
+
+// at every start
+stream, err := pg.Stream(db, ctx, "mirror_docs", 0, map[string]string{
+    "publication_names": "mirror_docs",
+})
+defer stream.Close() // sends the last acknowledged position
 ```
+
+What the driver does for you:
+
+- It answers the server's keepalives and reports the acknowledged
+  position every 10 seconds, and at once after an `Ack`, so the slot
+  advances and `wal_sender_timeout` never fires.
+- `Close` sends the last acknowledged position before it closes the
+  connection. A consumer that exits without it replays its last batch.
+- Values arrive typed where the Go type is unambiguous (booleans,
+  integers, floats, `bytea`, timestamps and dates) and as PostgreSQL
+  text otherwise, so `numeric`, `uuid` and `json` are not rounded or
+  re-encoded.
+- A `TRUNCATE` is an error: it is not a row change. Publish only
+  `insert, update, delete` to the mirror.
+- For an initial copy that lines up with the stream, use
+  `pgxdriver.CreateSlotWithSnapshot`. It keeps the creating connection
+  open, which the exported snapshot needs, until you release it.
+
+Another driver can implement the interface the same way; `pglogrepl`
+ships the protocol.
+
+### Large values an update did not change
+
+PostgreSQL stores a large value out of line (TOAST). An UPDATE that does
+not change it does not write it to the log again, so the decoder knows
+the column but not its value. A decoder puts `pg.Unchanged` in
+`Message.New` for such a column, never NULL and never a marker string.
+
+`mirror.LogicalSource` removes those columns from the row and lists them
+in `Change.Unchanged`. `DuckDBSink` keeps the value it already stores
+for them. `ClickHouseSink` and `QdrantSink` write whole rows, so they
+return `mirror.ErrUnchangedColumns` instead of writing a hole. For those
+sinks, set `REPLICA IDENTITY FULL` on the table: the old row then
+carries the value, and the pgx driver uses it.
 
 Compose it with your `drops.Driver` (embedding works) and drops finds
 it through the wrapper stack — `RetryCachedPlans`, a
@@ -260,6 +298,24 @@ go src.Run(ctx)                                 // pumps the stream
 pump, _ := mirror.NewPump(src, chSink, qSink)   // drained like any other source
 go pump.Run(ctx)
 ```
+
+One stream carries every table in its publication. To keep one copy per
+table from one slot, route by `Change.Table`, which the source sets to
+the `Tables` entry the relation matched:
+
+```go
+src, _ := mirror.NewLogicalSource(stream, mirror.LogicalOptions{
+    Tables: map[string]string{"docs": "id", "tags": "id"},
+})
+router, _ := mirror.NewTableRouter(map[string]mirror.Sink{
+    "docs": docsSink,
+    "tags": tagsSink,
+})
+pump, _ := mirror.NewPump(src, router)
+```
+
+A change for a table without a route fails the batch instead of being
+dropped. The router is version-aware only when every routed sink is.
 
 `LogicalSource` has one moving part more than the other sources: `Run`
 must be running for `Fetch` to see anything. A replication stream is
@@ -379,15 +435,13 @@ A short checklist, all of it drawn from the failure modes above.
 - `WithSnapshot` refusing to see a row committed after the instant,
   and refusing a write
 
-Two things it does not cover, both because they need the replication
-sub-protocol rather than SQL:
+`integration/pgxlogical_test.go` streams `pgoutput` through the pgx
+driver: two tables through one slot and a `TableRouter` into DuckDB,
+an update that leaves a TOASTed value alone, a delete, and the final
+acknowledgement reaching the slot on `Close`.
 
-- **`StartReplication` over a replication connection.** The suite
-  implements `pg.ReplicationStream` over
-  `pg_logical_slot_peek_changes` and `pg_replication_slot_advance`,
-  which is the same decoding through a different door. The
-  [`LogicalStreamer`](#streaming) adapter a driver supplies is
-  yours to test.
+One thing the suite does not cover:
+
 - **Snapshot *export*.** `pg_create_logical_replication_slot` cannot
   do it, so the suite uses `pg_export_snapshot()` to produce a
   snapshot of the same kind and holds `WithSnapshot`'s statements to

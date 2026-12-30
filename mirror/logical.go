@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -289,7 +290,7 @@ func (s *LogicalSource) finish(changes []Change, ackLSN uint64) ([]Change, func(
 func (s *LogicalSource) decode(tx pg.Transaction) ([]Change, error) {
 	out := make([]Change, 0, len(tx.Changes))
 	for _, m := range tx.Changes {
-		keyCol, ok := s.keyColumn(m.Schema, m.Table)
+		table, keyCol, ok := s.keyColumn(m.Schema, m.Table)
 		if !ok {
 			continue
 		}
@@ -328,10 +329,18 @@ func (s *LogicalSource) decode(tx pg.Transaction) ([]Change, error) {
 				keyCol, m.Schema, m.Table, raw)
 		}
 
+		row, unchanged := splitUnchanged(row)
+		if len(unchanged) > 0 && op != OpUpdate {
+			return nil, fmt.Errorf("drops/mirror: logical source: %s on %s.%s at %s marks columns %v unchanged; only an update can",
+				m.Op, m.Schema, m.Table, pg.FormatLSN(m.LSN), unchanged)
+		}
+
 		out = append(out, Change{
-			Op:  op,
-			Key: key,
-			Row: row,
+			Op:        op,
+			Key:       key,
+			Row:       row,
+			Table:     table,
+			Unchanged: unchanged,
 			// Every change in a transaction takes the transaction's
 			// commit position. They are simultaneous as far as any
 			// observer is concerned — nothing outside the
@@ -344,17 +353,41 @@ func (s *LogicalSource) decode(tx pg.Transaction) ([]Change, error) {
 	return out, nil
 }
 
-// keyColumn resolves a relation to its key column: the exact
-// "schema.table" entry when there is one, the bare table name
-// otherwise.
-func (s *LogicalSource) keyColumn(schema, table string) (string, bool) {
+// keyColumn resolves a relation to its [LogicalOptions.Tables] entry
+// and key column: the exact "schema.table" entry when there is one,
+// the bare table name otherwise.
+func (s *LogicalSource) keyColumn(schema, table string) (name, col string, ok bool) {
 	if schema != "" {
-		if col, ok := s.tables[schema+"."+table]; ok {
-			return col, true
+		name = schema + "." + table
+		if col, ok := s.tables[name]; ok {
+			return name, col, true
 		}
 	}
-	col, ok := s.tables[table]
-	return col, ok
+	col, ok = s.tables[table]
+	return table, col, ok
+}
+
+// splitUnchanged removes the [pg.Unchanged] values from a row and
+// returns their column names, sorted. The row is copied only when it
+// has such values, so the common case allocates nothing.
+func splitUnchanged(row map[string]any) (map[string]any, []string) {
+	var names []string
+	for name, v := range row {
+		if pg.IsUnchanged(v) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return row, nil
+	}
+	sort.Strings(names)
+	out := make(map[string]any, len(row)-len(names))
+	for name, v := range row {
+		if !pg.IsUnchanged(v) {
+			out[name] = v
+		}
+	}
+	return out, names
 }
 
 // logicalKeyText renders a decoded key the way [Change.Key] wants it.

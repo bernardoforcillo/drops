@@ -115,6 +115,12 @@ src, _ := mirror.NewLogicalSource(stream, mirror.LogicalOptions{
 go src.Run(ctx)
 ```
 
+With `drops/pgxdriver` the stream decodes `pgoutput` over a replication
+connection. One slot can feed several tables: put them all in `Tables`
+and give the pump a `mirror.NewTableRouter` with one sink per table. An
+update that leaves a large (TOASTed) value alone arrives with that
+column in `Change.Unchanged`, and `DuckDBSink` keeps the stored value.
+
 What it costs instead is operational: a replication slot is a
 server-side object that outlives the process, and an abandoned one
 retains WAL until the volume fills. [cdc.md](cdc.md) is that story in

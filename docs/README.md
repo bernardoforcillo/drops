@@ -6,22 +6,35 @@ compile time, and entity CRUD — across PostgreSQL, MySQL, SQLite,
 ClickHouse and Qdrant, and on Cloudflare D1, Vectorize, Workers AI,
 Workers KV, R2 and Queues.
 
-## Upgrading to 0.8.0
+## Upgrading to 0.9.0
 
-See the [changelog](../changelog.md#080---2026-12-19) for the full list.
+See the [changelog](../changelog.md#090---2026-12-26) for the full list.
 The core module still requires Go 1.22 and has no external dependencies.
 
 ```sh
-go get github.com/bernardoforcillo/drops@v0.8.0
+go get github.com/bernardoforcillo/drops@v0.9.0
 ```
 
 Install only the optional modules your application imports.
 
 | Module | Minimum Go | Install |
 |---|---|---|
-| [Native PostgreSQL](getting-started.md) | 1.25 | `go get github.com/bernardoforcillo/drops/pgxdriver@v0.8.0` |
-| [Go Cloud](events-storage.md) | 1.26 | `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.8.0` |
+| [Native PostgreSQL](getting-started.md) | 1.25 | `go get github.com/bernardoforcillo/drops/pgxdriver@v0.9.0` |
+| [Go Cloud](events-storage.md) | 1.26 | `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.9.0` |
 
+For [query results](caching.md#composing-a-cache-for-any-dialect), wrap
+reads with `cache.LoadJSON` and choose a cache backend. Include the tenant,
+access scope and query parameters in the key. Delete affected keys after
+writes or use a versioned key.
+
+For [DuckDB on GCS](../adapters/gocloud/duckdbgcs/README.md), install
+both the core and Go Cloud modules above. The [Cloud Run example](../examples/duckdb-cloud-run/README.md)
+shows how to cache the database file for one hour and publish updates
+with a generation check.
+
+## Upgrading to 0.8.0
+
+For upgrades from earlier versions, see the [0.8.0 changelog](../changelog.md#080---2026-12-19).
 Existing `InTx` calls keep their defaults. For [transaction options and
 savepoints](operations.md#transaction-options-and-savepoints), upgrade
 the PostgreSQL adapter alongside the core if you use pgx. Use the
@@ -50,7 +63,8 @@ previous run skipped keys at or below zero.
 | [OLTP → OLAP → vector](mirror.md) | Keeping one table mirrored across all three, without three schema declarations. |
 | [Change data capture](cdc.md) | Reading the write-ahead log instead of asking every writer to write twice — and the slot that fills your disk if you look away. |
 | [Tenancy](tenancy.md) | The predicate that cannot be forgotten: where it is declared, which clause it lands in, and the four things the test suite enforces about it. |
-| [Caching](caching.md) | Why a query cache needs more than a TTL, and the one rule that makes topic invalidation safe. |
+| [Caching](caching.md) | Compose result caches across dialects and invalidate entity queries by topic. |
+| [DuckDB on Cloud Run](../examples/duckdb-cloud-run/README.md) | Deploy a private service with a GCS snapshot and local RAM and disk caches. |
 | [Query plans](plans.md) | Measuring how selective a predicate is, hinting the planner, and holding the plan to a test. |
 | [Running it](operations.md) | The SQLSTATEs that mean "do something else", draining a node for failover, durable jobs, results that will not fit in memory, and which driver you have to connect through for COPY and LISTEN to answer. |
 | [Testing](testing.md) | The two suites, why the second exists, and which of your tests belongs in which. |
@@ -70,7 +84,7 @@ documents are the explanation.
 drops is pre-1.0 and the surface is not evenly deep. PostgreSQL has the
 most (migrations, outbox, saga, event store, audit, tenancy, geo,
 money); SQLite has most of it; MySQL has the schema and query surface,
-relations and the tenancy scope layer, but not audit, authz or cache;
+relations, entity caching and the tenancy scope layer, but not audit or authz;
 ClickHouse is analytical
 rather than transactional; Qdrant is a focused HTTP client, not SQL at
 all. The Cloudflare backends are drivers and adapters rather than

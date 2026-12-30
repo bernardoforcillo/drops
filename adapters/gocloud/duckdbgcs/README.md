@@ -1,10 +1,11 @@
 # DuckDB snapshots on Google Cloud Storage
 
 Use this adapter for small databases with occasional writes. Each call
-downloads the whole object into a private temporary directory. Update
-opens a new database when the object is missing. It checkpoints and
-closes DuckDB before uploading a replacement. View opens the file in
-read-only mode and returns storage.ErrNotFound for a missing object.
+works on a private temporary file. `View` opens a read-only copy from
+the [optional cache](#optional-snapshot-cache) or GCS. It returns
+`storage.ErrNotFound` for a missing object. `Update` reads from GCS or
+creates a new database when the object is missing. It checkpoints and
+closes DuckDB before publishing a conditional replacement.
 
 ## Cloud Run
 
@@ -21,7 +22,13 @@ limit memory use during the callback.
 
 ## Go example
 
-Use the Drops and adapters/gocloud modules from the same checkout.
+Install both modules with Go 1.26 or newer.
+
+```sh
+go get github.com/bernardoforcillo/drops@v0.9.0 github.com/bernardoforcillo/drops/adapters/gocloud@v0.9.0
+go get github.com/duckdb/duckdb-go/v2@v2.20001.0
+```
+
 Register the DuckDB driver in your application and build for the target
 Linux architecture. The example uses a 100 MiB snapshot limit.
 
@@ -92,7 +99,7 @@ The example below uses both tiers. Import time and os.
 
 ```go
 cache, err := duckdbgcs.NewCache(duckdbgcs.CacheOptions{
-    TTL: 30 * time.Second,
+    TTL: time.Hour,
     MemoryBytes: 100 << 20,
     DiskDir: os.TempDir(),
 })

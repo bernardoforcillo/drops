@@ -23,7 +23,7 @@ your database. Plug in `database/sql`, `pgx`, or your own pool by
 implementing four methods. The SQL core has **zero dependencies**; CI
 asserts it.
 
-[Upgrade to v0.8.0](docs/README.md#upgrading-to-080) · [Changelog](changelog.md)
+[Upgrade to v0.9.0](docs/README.md#upgrading-to-090) · [Changelog](changelog.md)
 
 [Plugins and background jobs](docs/jobs.md) includes a [runnable example](examples/jobs/main.go) with typed handlers, retries and a worker pool.
 [Events and object storage](docs/events-storage.md) shows how to publish a report through a queue and read it from a subscriber.
@@ -1474,7 +1474,8 @@ pg.Cast(UserAge, "text")  // ("users"."age")::text
 
 ## Cache
 
-A driver-agnostic cache interface with two ready backends.
+Use [composable caches](docs/caching.md#composing-a-cache-for-any-dialect)
+for JSON-compatible query results across all six dialects.
 
 ```go
 type Cache interface {
@@ -1879,6 +1880,7 @@ drops/cache/memory/          in-process cache backend
 drops/cache/redis/           Redis cache backend (own RESP2 client)
 drops/cache/memcached/       Memcached cache backend (own ASCII client)
 drops/cache/cloudflarekv/    Cloudflare Workers KV cache backend
+drops/cache/objectstore/     cache backed by local files or a bucket
 drops/cache/tiered/          two-level L1+L2 read-through cache
 drops/otel/                  OpenTelemetry spans + metrics from Hook
 drops/stdlib/                database/sql adapter
@@ -1887,6 +1889,7 @@ drops/cmd/drops/             the CLI: generate, migrate, push, drift, pull, base
 drops/examples/cli/          a schema package shaped the way the CLI expects
 drops/examples/sqlgen/       no-deps SQL-generation demo (pg)
 drops/examples/generate/     drizzle-kit-style migration generation demo
+drops/examples/duckdb-cloud-run/ DuckDB snapshots on GCS with a one-hour local cache
 drops/_examples/postgres/    full DB demo via pgx (excluded from build)
 ```
 

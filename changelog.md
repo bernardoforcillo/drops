@@ -8,6 +8,33 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+See [PR #20](https://github.com/bernardoforcillo/drops/pull/20) and the
+[upgrade guide](docs/README.md#upgrading-to-090).
+
+### Added
+
+- Use `cache.LoadJSON` to cache JSON-compatible query and search results
+  across all six dialects. Combine memory, disk and a shared bucket with
+  `cache/tiered` and `cache/objectstore`. Invalidate affected keys after
+  writes or include a data revision in the key.
+- The optional Go Cloud module adds [DuckDB snapshots on GCS](adapters/gocloud/duckdbgcs/README.md).
+  `View` opens a read-only copy. `Update` creates a missing database or
+  publishes a new snapshot only if the object generation still matches.
+  Concurrent writers can handle `duckdbgcs.ErrConflict` and retry.
+- The [Cloud Run example](examples/duckdb-cloud-run/README.md) uses RAM,
+  local disk and GCS in that order, with a one-hour TTL and zero minimum
+  instances. After expiry, the next read checks the generation and downloads
+  the file only if it changed.
+
+### Fixed
+
+- Nested caches pass the remaining TTL up the stack. A disk hit can refill
+  RAM without a metadata request to the bucket.
+- When a worker fails to renew a lease, it now preserves an independent
+  handler error alongside the renewal failure.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added

@@ -21,7 +21,9 @@ difference, and [cloudflare.md](cloudflare.md) is the page for it.
 | Introspection reads back | most¹ | ✅ | ✅ | most² | ✅ | — |
 | Outbox, saga, event store | ✅ | ✅ | ✅ | event store | — | — |
 | Typed driver errors, retry | ✅ | sentinels only | ✅ | — | — | — |
-| Audit, tenancy, authz, cache | ✅ | ✅ | ✅ | — | — | — |
+| Audit, tenancy, authz | ✅ | ✅ | ✅ | — | — | — |
+| Entity cache (`WithCache`) | ✅ | ✅ | ✅ | — | — | — |
+| [Result cache](caching.md#composing-a-cache-for-any-dialect) (`cache.LoadJSON`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Vector search | ✅ pgvector | — | — | ✅ built-in | — | ✅ native |
 
 ³ DuckDB has `Introspect`, `BuildSnapshot`, `Diff`, `Push` and
@@ -381,6 +383,11 @@ aggregates (`approx_count_distinct`, `quantile_cont`, `arg_max`,
 Connect DuckDB's Go driver through `database/sql` and `drops/stdlib`.
 That driver links DuckDB through cgo; the cost is the application's,
 and drops' root module still has no dependencies.
+
+For a database stored in Google Cloud Storage, the optional
+[DuckDB adapter](../adapters/gocloud/duckdbgcs/README.md) runs each
+operation on a local snapshot. See the [Cloud Run example](../examples/duckdb-cloud-run/README.md)
+for conditional writes and a one-hour RAM and disk cache.
 
 Differences that matter:
 

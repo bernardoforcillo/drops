@@ -8,6 +8,12 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+### Added
+
+- Set `Workers` on an `olap.Plan` or `olap.Join` to run it on several
+  cores. Results and order do not change. Spilling budgets still use one
+  goroutine. See [parallel execution](olap/README.md#parallel-execution).
+
 ### Changed
 
 - OLAP memory budgets size flat rows without encoding them to JSON. The

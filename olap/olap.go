@@ -81,6 +81,11 @@ type Plan[T any, K comparable, A any] struct {
 	Compare    func(Group[K, A], Group[K, A]) int
 	MaxGroups  int
 	Limit      int
+	// Workers above one split the groups between that many goroutines, with
+	// the same results. Add, Having and Compare must then be safe to call
+	// concurrently for different keys. A budget with a spill directory
+	// always runs on one goroutine.
+	Workers int
 }
 
 // Run consumes sources in order into a single set of groups. It returns no
@@ -90,7 +95,7 @@ func (p Plan[T, K, A]) Run(ctx context.Context, sources ...Stream[T]) ([]Group[K
 }
 
 func (p Plan[T, K, A]) execute(ctx context.Context, q *execution, sources []Stream[T]) ([]Group[K, A], error) {
-	if p.Key == nil || p.Add == nil || p.MaxGroups < 0 || p.Limit < 0 {
+	if p.Key == nil || p.Add == nil || p.MaxGroups < 0 || p.Limit < 0 || p.Workers < 0 {
 		return nil, errors.New("olap: expected key, accumulator and nonnegative limits")
 	}
 	if err := ctx.Err(); err != nil {
@@ -104,7 +109,9 @@ func (p Plan[T, K, A]) execute(ctx context.Context, q *execution, sources []Stre
 	defer op.finish()
 	var result []Group[K, A]
 	var err error
-	if p.Budget.MemoryBytes > 0 || q.measure {
+	if p.Workers > 1 && !p.Budget.spills() {
+		result, err = p.runParallel(ctx, op, sources)
+	} else if p.Budget.MemoryBytes > 0 || q.measure {
 		result, err = p.runBounded(ctx, op, sources)
 	} else {
 		result, err = p.runMemory(ctx, op, sources)

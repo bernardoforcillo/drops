@@ -2,6 +2,7 @@ package olap
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -31,6 +32,7 @@ type OperatorStats struct {
 type executionKey struct{}
 
 type execution struct {
+	mu           sync.Mutex // guards memory accounting
 	budget       Budget
 	measure      bool
 	report       Report
@@ -55,8 +57,10 @@ func (q *execution) start(name string, budget Budget) *operator {
 
 func (op *operator) finish() {
 	q := op.query
+	q.mu.Lock()
 	q.memory -= op.held
 	op.held = 0
+	q.mu.Unlock()
 	op.stats.Duration = time.Since(op.started)
 	q.report.Operators = append(q.report.Operators, op.stats)
 	q.active = q.active[:len(q.active)-1]
@@ -66,6 +70,11 @@ func (op *operator) finish() {
 // A query without storage fails as soon as the combined state is too large.
 func (op *operator) retain(delta int64) error {
 	q := op.query
+	// Eviction re-enters retain. A query that can evict has no workers.
+	if !q.budget.spills() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+	}
 	limit := q.budget.MemoryBytes
 	if op.budget.MemoryBytes > 0 && delta > op.budget.MemoryBytes-op.held {
 		return ErrMemoryBudget

@@ -30,6 +30,8 @@ func (b Budget) validate() error {
 	return nil
 }
 
+func (b Budget) spills() bool { return b.MemoryBytes > 0 && b.SpillDir != "" }
+
 // charge accounts for retained payloads, inline values and index entries.
 // It is a logical working-set estimate rather than a process RSS limit.
 func charge[T any](value T) (int64, error) {

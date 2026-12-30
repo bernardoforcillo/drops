@@ -19,6 +19,11 @@ type Join[L, R any, K comparable, O any] struct {
 	Project   func(L, *R) O
 	LeftOuter bool
 	Budget    Budget
+	// Workers above one build and probe on that many goroutines, with the
+	// same output order. LeftKey and Project must then be safe to call
+	// concurrently. The sources and the visitor stay on the calling
+	// goroutine. A budget with a spill directory runs on one goroutine.
+	Workers int
 }
 
 type match[K comparable, R any] struct {
@@ -57,6 +62,9 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 		if left == nil || right == nil || j.LeftKey == nil || j.RightKey == nil || j.Project == nil {
 			return errors.New("olap: incomplete join")
 		}
+		if j.Workers < 0 {
+			return errors.New("olap: negative workers")
+		}
 		if err := j.Budget.validate(); err != nil {
 			return err
 		}
@@ -73,6 +81,9 @@ func (j Join[L, R, K, O]) Stream(left Stream[L], right Stream[R]) Stream[O] {
 		}
 		op := q.start("hash_join", budget)
 		defer op.finish()
+		if j.Workers > 1 && !budget.spills() && !q.budget.spills() {
+			return j.streamParallel(ctx, op, left, right, visit)
+		}
 		index := newJoinIndex[K, R]()
 		var sizes *sizer[match[K, R]]
 		if budget.MemoryBytes > 0 || q.measure {

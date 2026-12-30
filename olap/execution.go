@@ -22,6 +22,7 @@ type OperatorStats struct {
 	InputRows, OutputRows   int64
 	PeakMemoryBytes         int64
 	BytesRead, BytesWritten int64
+	ReadOps, WriteOps       int64
 	SpillFiles              int
 	Spilled                 bool
 	Duration                time.Duration
@@ -103,4 +104,14 @@ func (p Plan[T, K, A]) Analyze(ctx context.Context, sources ...Stream[T]) ([]Gro
 	result, err := p.execute(ctx, q, sources)
 	q.report.Duration = time.Since(start)
 	return result, q.report, err
+}
+
+// AnalyzeStream profiles a stream, including joins, without an aggregate.
+// The visitor receives rows as they are produced, including before an error.
+func AnalyzeStream[T any](ctx context.Context, source Stream[T], visit func(T) error) (Report, error) {
+	q := &execution{measure: true}
+	start := time.Now()
+	err := source(context.WithValue(ctx, executionKey{}, q), visit)
+	q.report.Duration = time.Since(start)
+	return q.report, err
 }

@@ -80,6 +80,7 @@ func TestParallelJoin(t *testing.T) {
 func TestParallelPlan(t *testing.T) {
 	checkGoroutines(t)
 	source := olap.FromSlice(numbers(20000))
+	again := olap.FromSlice(numbers(20000))
 	add := func(s *string, i int) error { *s = strconv.Itoa(len(*s)*31+i) + (*s)[:min(len(*s), 3)]; return nil }
 	having := func(g olap.Group[int, string]) bool { return g.Key%3 != 0 }
 	compare := func(a, b olap.Group[int, string]) int { return cmp.Compare(len(a.Value), len(b.Value)) }
@@ -91,18 +92,18 @@ func TestParallelPlan(t *testing.T) {
 					Key:   func(i int) int { return i * i % 7001 },
 					Add:   add, Having: filter, Compare: order, Limit: limit,
 				}
-				want, wantReport, err := plan.Analyze(context.Background(), source, source)
+				want, wantReport, err := plan.Analyze(context.Background(), source, again)
 				if err != nil {
 					t.Fatal(err)
 				}
 				for _, workers := range []int{2, 5} {
 					plan.Workers = workers
-					got, err := plan.Run(context.Background(), source, source)
+					got, err := plan.Run(context.Background(), source, again)
 					if err != nil || !slices.Equal(got, want) {
 						t.Fatal("run", workers, limit, len(got), len(want), err)
 					}
 					plan.Budget.MemoryBytes = 1 << 22
-					got, report, err := plan.Analyze(context.Background(), source, source)
+					got, report, err := plan.Analyze(context.Background(), source, again)
 					if err != nil || !slices.Equal(got, want) {
 						t.Fatal("analyze", workers, limit, len(got), len(want), err)
 					}

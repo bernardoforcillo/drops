@@ -204,6 +204,9 @@ type Reseeder struct {
 	db  *pg.DB
 	src *pg.Table
 	key *pg.Column
+	// textKey is set when the key is text or uuid: the walk then keeps
+	// a text cursor (see [pg.Backfill.FetchKeys]).
+	textKey bool
 	// cols is snapshotted here, the way NewClickHouseSink snapshots
 	// the mirror's: a source table that grows a column afterwards
 	// needs a new Reseeder, or the walk keeps seeding the old shape of
@@ -328,7 +331,7 @@ func newReseeder(db *pg.DB, src *pg.Table, mode reseedMode) (*Reseeder, error) {
 	if src == nil {
 		return nil, fmt.Errorf("drops/mirror: a %s reseed needs a source table", mode)
 	}
-	key, err := reseedKeyColumn(src)
+	key, textKey, err := reseedKeyColumn(src)
 	if err != nil {
 		return nil, err
 	}
@@ -336,6 +339,7 @@ func newReseeder(db *pg.DB, src *pg.Table, mode reseedMode) (*Reseeder, error) {
 		db:         db,
 		src:        src,
 		key:        key,
+		textKey:    textKey,
 		cols:       src.Columns(),
 		mode:       mode,
 		name:       "mirror-reseed:" + src.Name() + ":" + mode.String(),
@@ -345,35 +349,35 @@ func newReseeder(db *pg.DB, src *pg.Table, mode reseedMode) (*Reseeder, error) {
 	}, nil
 }
 
-// reseedKeyColumn finds the column the walk is ordered and resumed by.
+// reseedKeyColumn finds the column the walk is ordered and resumed by,
+// and reports whether it needs a text cursor.
 //
-// The restrictions are inherited, not invented: the mirror
-// deduplicates on a single key (see [DeriveClickHouse]), and
-// pg.Backfill persists its resume cursor as a bigint, which is what
-// makes an interrupted reseed resumable at all. Reimplementing the
-// chunk loop to carry a text cursor would duplicate the throttling,
-// the state table and the lag gate to widen the key space; refusing
-// the table says so instead.
-func reseedKeyColumn(src *pg.Table) (*pg.Column, error) {
+// The mirror deduplicates on a single key (see [DeriveClickHouse]), so
+// a composite key is refused. Integer keys resume from pg.Backfill's
+// bigint cursor. Text, varchar, char and uuid keys resume from its
+// text cursor, which needs the state table's "lastKey" column.
+func reseedKeyColumn(src *pg.Table) (*pg.Column, bool, error) {
 	var key *pg.Column
 	for _, c := range src.Columns() {
 		if !c.IsPrimaryKey() {
 			continue
 		}
 		if key != nil {
-			return nil, fmt.Errorf("drops/mirror: source table %q has a composite primary key (%q and %q); a reseed walks one key column in order", src.Name(), key.Name(), c.Name())
+			return nil, false, fmt.Errorf("drops/mirror: source table %q has a composite primary key (%q and %q); a reseed walks one key column in order", src.Name(), key.Name(), c.Name())
 		}
 		key = c
 	}
 	if key == nil {
-		return nil, fmt.Errorf("drops/mirror: source table %q has no primary key, so there is no order to walk it in and no key to address mirrored rows by", src.Name())
+		return nil, false, fmt.Errorf("drops/mirror: source table %q has no primary key, so there is no order to walk it in and no key to address mirrored rows by", src.Name())
 	}
 	base, _ := splitType(key.Type().TypeSQL())
 	switch base {
 	case "smallint", "integer", "serial", "bigint", "bigserial":
-		return key, nil
+		return key, false, nil
+	case "text", "varchar", "char", "uuid":
+		return key, true, nil
 	default:
-		return nil, fmt.Errorf("drops/mirror: primary key %q of table %q is %s, but a reseed resumes from a cursor stored as a bigint, so it can only walk an integer key",
+		return nil, false, fmt.Errorf("drops/mirror: primary key %q of table %q is %s; a reseed can walk an integer, text or uuid key",
 			key.Name(), src.Name(), key.Type().TypeSQL())
 	}
 }
@@ -452,7 +456,8 @@ func (r *Reseeder) Where(preds ...drops.Expression) *Reseeder {
 
 // OnProgress fires after each chunk commits, with the number of keys
 // seeded so far and the key the cursor now stands at. Pair the second
-// value with the table's max key for an ETA.
+// value with the table's max key for an ETA. For a text or uuid key the
+// second value is zero; [Reseeder.Status] has the text cursor.
 func (r *Reseeder) OnProgress(fn func(processed, lastKey int64)) *Reseeder {
 	r.onProgress = fn
 	return r
@@ -509,9 +514,12 @@ func (r *Reseeder) backfill() *pg.Backfill {
 	bf := pg.NewBackfill(r.db, r.name).
 		ChunkSize(r.chunkSize).
 		Throttle(r.throttle).
-		StateTable(r.stateTable).
-		FetchWithCursor(r.fetchKeys).
-		Process(r.processChunk)
+		StateTable(r.stateTable)
+	if r.textKey {
+		bf.FetchKeys(r.fetchTextKeys).ProcessKeys(r.processTextChunk)
+	} else {
+		bf.FetchWithCursor(r.fetchKeys).Process(r.processChunk)
+	}
 	if r.onProgress != nil {
 		bf.OnProgress(r.onProgress)
 	}
@@ -529,7 +537,7 @@ func (r *Reseeder) backfill() *pg.Backfill {
 // over exactly the rows it emits: a lock taken here would be released
 // the moment this statement's implicit transaction ended.
 func (r *Reseeder) fetchKeys(ctx context.Context, lastKey int64, hasCursor bool, limit int) ([]int64, int64, error) {
-	sql, args, err := r.keysSQL(ctx, lastKey, hasCursor, limit)
+	sql, args, err := r.keysSQL(ctx, any(lastKey), hasCursor, limit)
 	if err != nil {
 		return nil, lastKey, err
 	}
@@ -555,6 +563,54 @@ func (r *Reseeder) fetchKeys(ctx context.Context, lastKey int64, hasCursor bool,
 	return keys, next, nil
 }
 
+// fetchTextKeys is fetchKeys for a text or uuid key. The cursor is
+// the key's text form, and the comparison and the order are left to
+// the database, so its collation decides what comes next.
+func (r *Reseeder) fetchTextKeys(ctx context.Context, lastKey string, hasCursor bool, limit int) ([]string, string, error) {
+	sql, args, err := r.keysSQL(ctx, lastKey, hasCursor, limit)
+	if err != nil {
+		return nil, lastKey, err
+	}
+	rows, err := r.db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, lastKey, fmt.Errorf("drops/mirror: reseed %s: reading keys of %q: %w", r.name, r.src.Name(), err)
+	}
+	defer rows.Close()
+
+	keys := make([]string, 0, limit)
+	next := lastKey
+	for rows.Next() {
+		var raw any
+		if err := rows.Scan(&raw); err != nil {
+			return nil, lastKey, fmt.Errorf("drops/mirror: reseed %s: scanning key %q of %q: %w", r.name, r.key.Name(), r.src.Name(), err)
+		}
+		k, ok := textKeyText(raw)
+		if !ok {
+			return nil, lastKey, fmt.Errorf("drops/mirror: reseed %s: key %q of %q scanned as %T, want text or uuid", r.name, r.key.Name(), r.src.Name(), raw)
+		}
+		keys = append(keys, k)
+		next = k
+	}
+	if err := rows.Err(); err != nil {
+		return nil, lastKey, fmt.Errorf("drops/mirror: reseed %s: reading keys of %q: %w", r.name, r.src.Name(), err)
+	}
+	return keys, next, nil
+}
+
+// processTextChunk is processChunk for a text or uuid key. The keys
+// arrive in the database's order, so the first and the last bound the
+// range; comparing them in Go could disagree with the collation.
+func (r *Reseeder) processTextChunk(ctx context.Context, tx *pg.DB, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	changes, err := r.readRange(ctx, tx, keys[0], keys[len(keys)-1])
+	if err != nil {
+		return err
+	}
+	return r.seed(ctx, tx, changes)
+}
+
 // processChunk seeds one chunk. pg.Backfill runs it inside a
 // transaction, which repair mode needs and fill mode merely tolerates
 // — the fill's sink writes happen while that read transaction is
@@ -577,6 +633,11 @@ func (r *Reseeder) processChunk(ctx context.Context, tx *pg.DB, keys []int64) er
 	if err != nil {
 		return err
 	}
+	return r.seed(ctx, tx, changes)
+}
+
+// seed hands one chunk's changes to the outbox or the sinks.
+func (r *Reseeder) seed(ctx context.Context, tx *pg.DB, changes []Change) error {
 	if len(changes) == 0 {
 		// Nothing the key scan saw is still in scope: the rows were
 		// deleted between the two reads, or — where [Reseeder.Where]
@@ -612,14 +673,14 @@ func (r *Reseeder) processChunk(ctx context.Context, tx *pg.DB, keys []int64) er
 // was called. Rows inserted into the range between the two reads are
 // picked up as well, which costs one redundant seed and no
 // correctness: their own change is in the stream and outranks it.
-func (r *Reseeder) readRange(ctx context.Context, tx *pg.DB, lo, hi int64) ([]Change, error) {
+func (r *Reseeder) readRange(ctx context.Context, tx *pg.DB, lo, hi any) ([]Change, error) {
 	sql, args, err := r.rowsSQL(ctx, lo, hi)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, sql, args...)
 	if err != nil {
-		return nil, fmt.Errorf("drops/mirror: reseed %s: reading rows %d..%d of %q: %w", r.name, lo, hi, r.src.Name(), err)
+		return nil, fmt.Errorf("drops/mirror: reseed %s: reading rows %v..%v of %q: %w", r.name, lo, hi, r.src.Name(), err)
 	}
 	defer rows.Close()
 
@@ -640,10 +701,15 @@ func (r *Reseeder) readRange(ctx context.Context, tx *pg.DB, lo, hi int64) ([]Ch
 		for i, c := range r.cols {
 			row[c.Name()] = vals[i]
 		}
-		key, ok := reseedKeyText(row[r.key.Name()])
+		keyText := reseedKeyText
+		want := "an integer"
+		if r.textKey {
+			keyText, want = textKeyText, "text or uuid"
+		}
+		key, ok := keyText(row[r.key.Name()])
 		if !ok {
-			return nil, fmt.Errorf("drops/mirror: reseed %s: primary key %q of %q scanned as %T, want an integer",
-				r.name, r.key.Name(), r.src.Name(), row[r.key.Name()])
+			return nil, fmt.Errorf("drops/mirror: reseed %s: primary key %q of %q scanned as %T, want %s",
+				r.name, r.key.Name(), r.src.Name(), row[r.key.Name()], want)
 		}
 		// Every column is carried, so a seeded row states the whole
 		// row rather than patching part of it — a mirror row assembled
@@ -651,7 +717,7 @@ func (r *Reseeder) readRange(ctx context.Context, tx *pg.DB, lo, hi int64) ([]Ch
 		out = append(out, Change{Op: OpInsert, Key: key, Row: row, Version: r.seedVersion()})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("drops/mirror: reseed %s: reading rows %d..%d of %q: %w", r.name, lo, hi, r.src.Name(), err)
+		return nil, fmt.Errorf("drops/mirror: reseed %s: reading rows %v..%v of %q: %w", r.name, lo, hi, r.src.Name(), err)
 	}
 	// One reading for the chunk, taken here rather than before the
 	// scan: in repair mode every row of the chunk is locked by now, so
@@ -689,7 +755,7 @@ func (r *Reseeder) seedVersion() uint64 {
 }
 
 // keysSQL renders the cursor-advancing scan.
-func (r *Reseeder) keysSQL(ctx context.Context, lastKey int64, hasCursor bool, limit int) (string, []any, error) {
+func (r *Reseeder) keysSQL(ctx context.Context, lastKey any, hasCursor bool, limit int) (string, []any, error) {
 	q := r.read(r.key)
 	if hasCursor {
 		q = q.Where(pg.Gt(r.key, lastKey))
@@ -705,7 +771,7 @@ func (r *Reseeder) keysSQL(ctx context.Context, lastKey int64, hasCursor bool, l
 }
 
 // rowsSQL renders the chunk's row read.
-func (r *Reseeder) rowsSQL(ctx context.Context, lo, hi int64) (string, []any, error) {
+func (r *Reseeder) rowsSQL(ctx context.Context, lo, hi any) (string, []any, error) {
 	cols := make([]drops.Expression, len(r.cols))
 	for i, c := range r.cols {
 		cols[i] = c
@@ -788,4 +854,15 @@ func reseedKeyText(v any) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// textKeyText renders a scanned text or uuid key the way [Change.Key]
+// wants it, which is also the way [LogicalSource] renders it.
+func textKeyText(v any) (string, bool) {
+	if k, ok := v.([16]byte); ok {
+		// A uuid scanned by pgx: canonical lowercase, as PostgreSQL
+		// prints it in the log.
+		return fmt.Sprintf("%x-%x-%x-%x-%x", k[0:4], k[4:6], k[6:8], k[8:10], k[10:16]), true
+	}
+	return logicalKeyText(v)
 }

@@ -257,6 +257,17 @@ accepted it before the transaction failed.
 If an earlier version skipped nonpositive keys, use a fresh job name
 to rescan the table. Existing checkpoints retain their position.
 
+The key can be an integer, text, varchar or uuid. An integer key is
+saved in the state table's `lastID` column. A text or uuid key is saved
+in `lastKey`, and the database compares and orders it, collation
+included. `pg.NewBackfillStateTable` declares both columns. A state
+table created before 0.10.1 needs the new one before the first
+text-key reseed:
+
+```sql
+ALTER TABLE "backfillJobs" ADD COLUMN "lastKey" text;
+```
+
 There are two modes, and the difference is which rows they can correct.
 
 `NewFillReseeder` writes straight to the sinks in the seed band, below

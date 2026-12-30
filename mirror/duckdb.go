@@ -439,6 +439,11 @@ func duckValue(typ string, v any) (any, error) {
 		return nil, nil
 	}
 	switch typ {
+	case "UUID":
+		if k, ok := v.([16]byte); ok {
+			// pgx scans a uuid as 16 bytes, which DuckDB cannot bind.
+			return fmt.Sprintf("%x-%x-%x-%x-%x", k[0:4], k[4:6], k[6:8], k[8:10], k[10:16]), nil
+		}
 	case "JSON":
 		switch x := v.(type) {
 		case string:

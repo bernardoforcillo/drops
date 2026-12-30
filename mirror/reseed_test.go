@@ -1007,18 +1007,31 @@ func TestReseedRejectsUnwalkableSources(t *testing.T) {
 		}
 	})
 
-	// The resume cursor is persisted as a bigint, so a uuid or text
-	// key cannot be walked. The error has to say that rather than
-	// leaving a caller to discover it at run time.
-	t.Run("non-integer primary key", func(t *testing.T) {
-		tbl := pg.NewTable("uuidkeyed")
-		pg.Add(tbl, pg.UUID("id").PrimaryKey())
+	// Integer keys use the bigint cursor, text and uuid keys the text
+	// one. Anything else has no cursor to resume from, and the error has
+	// to say so at construction rather than at run time.
+	t.Run("unwalkable primary key", func(t *testing.T) {
+		tbl := pg.NewTable("boolkeyed")
+		pg.Add(tbl, pg.Boolean("id").PrimaryKey())
 		_, err := mirror.NewFillReseeder(db, tbl, sink)
 		if err == nil {
-			t.Fatal("expected an error for a uuid key")
+			t.Fatal("expected an error for a boolean key")
 		}
-		if !contains(err.Error(), "uuid") || !contains(err.Error(), "id") {
+		if !contains(err.Error(), "boolean") || !contains(err.Error(), "id") {
 			t.Errorf("error should name the column and its type, got %v", err)
+		}
+	})
+
+	t.Run("text and uuid keys are walkable", func(t *testing.T) {
+		for _, tbl := range []*pg.Table{pg.NewTable("uuidkeyed"), pg.NewTable("textkeyed")} {
+			if tbl.Name() == "uuidkeyed" {
+				pg.Add(tbl, pg.UUID("id").PrimaryKey())
+			} else {
+				pg.Add(tbl, pg.Text("id").PrimaryKey())
+			}
+			if _, err := mirror.NewFillReseeder(db, tbl, sink); err != nil {
+				t.Errorf("%s: %v", tbl.Name(), err)
+			}
 		}
 	})
 

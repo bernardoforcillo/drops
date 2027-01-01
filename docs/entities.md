@@ -249,6 +249,13 @@ boundary — which `OFFSET` does routinely on a busy table.
 The last `OrderBy` column should be unique (usually the primary key)
 so every row has a distinct cursor.
 
+A page costs the same at any depth if an index covers the ordering
+columns and the first of them is declared `NotNull()`. A column is
+nullable unless you say otherwise. When the NULLs of the first column
+come last in the page order, which is PostgreSQL's default for `Asc`, no
+single index range covers the rest of the walk, and a deep page reads
+everything before it.
+
 ## Cross-cutting concerns
 
 These attach to an entity and then apply to every operation:

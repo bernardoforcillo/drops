@@ -91,15 +91,13 @@ func TestSelectAfterCursorEmitsKeysetWhere(t *testing.T) {
 		Limit(50)
 
 	sql, _ := q.ToSQL()
-	// Must contain row-wise expansion (OR between rows, AND inside).
 	if !strings.Contains(sql, "ORDER BY") || !strings.Contains(sql, "DESC") {
 		t.Errorf("missing ORDER BY DESC: %s", sql)
 	}
-	if !strings.Contains(sql, ` < $`) || !strings.Contains(sql, " OR ") {
-		t.Errorf("missing keyset OR/strict comparison: %s", sql)
-	}
-	if !strings.Contains(sql, " = $") {
-		t.Errorf("missing equality on leading key: %s", sql)
+	// Both keys descend and neither is NULL, so the guard is the row
+	// comparison PostgreSQL can seek with.
+	if !strings.Contains(sql, `WHERE (("users"."createdAt", "users"."id") < ($1, $2))`) {
+		t.Errorf("missing the row comparison: %s", sql)
 	}
 }
 

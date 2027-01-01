@@ -83,6 +83,8 @@ var keyPathExemptions = map[string]string{
 		"nothing that renders as the axis can arrive here as a stranger",
 	"pg/tenant.go:ScopeByTenant": "a handle with no matching struct field panics at declaration time; a " +
 		"stranger has none",
+	"pg/find.go:indexLeadsWith": "the answer picks between two statements that return the same rows; a " +
+		"stranger reads as no index, and the load takes the window form",
 	"pg/insert.go:columnsOf": "a stranger becomes a SECOND entry in the column list, and stampTenantColumn " +
 		"checks every occurrence of the axis by rendered name before the duplicate reaches the server",
 	"pg/entity.go:CreateCols": "the column-list loop refuses another table's handle by table name, and a " +

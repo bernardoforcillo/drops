@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // Keyset (cursor) pagination — the only correct way to page through
@@ -66,7 +67,7 @@ import (
 // clause outright (MariaDB 10.11 answers a 1064 syntax error), and
 // both sort NULL as the smallest value: first under ASC, last under
 // DESC, with no way to ask for anything else. That placement is
-// therefore what the guard is built against — see keysetStrict — and
+// therefore what the guard is built against — see keysetKey — and
 // [OrderKey] has no Nulls field for PostgreSQL parity to hang on.
 //
 // The tiebreaker is checked rather than merely recommended. Both
@@ -529,62 +530,29 @@ func orderKeyExpr(k OrderKey) drops.Expression {
 	return k.Col.col().Asc()
 }
 
-// keysetWhere produces the row-wise expansion of the lexicographic
-// "(k1, k2, ..., kn) > (v1, v2, ..., vn)" comparison:
+// seekCaps is what the engine may assume of this planner.
 //
-//	   (k1 > v1)
-//	OR (k1 = v1 AND k2 > v2)
-//	OR (k1 = v1 AND k2 = v2 AND k3 > v3)
-//	...
-//
-// It is written out rather than handed to MySQL as a row comparison
-// because MariaDB's optimiser does not treat a row constructor as a
-// range — the package doc has the measurement. The strict comparator
-// on the i-th key flips per OrderKey.Desc and per forward / backward
-// paging direction; both it and the equality on the leading keys are
-// NULL-aware, because a NULL cursor value compared with = or > yields
-// NULL and would drop the row that the walk is standing on.
+// Both servers merge the disjunction into ranges, and MariaDB reads the
+// index from the start for a row comparison; see the package note above.
+var seekCaps = engine.Capabilities{DisjunctionSeek: true}
+
+// keysetWhere builds the predicate "strictly past the cursor". The form
+// it takes is [engine.Seek]'s to choose; what is decided here is what
+// each key means on this database, in [keysetKey].
 func keysetWhere(spec CursorSpec, values []any, forward bool) drops.Expression {
-	ors := make([]drops.Expression, 0, len(spec.Keys))
-	for i := range spec.Keys {
-		strict := keysetStrict(spec.Keys[i], values[i], forward)
-		if strict == nil {
-			// Nothing sorts past this key's value in this
-			// direction — the disjunct is empty rather than false,
-			// and later keys still contribute their own.
-			continue
-		}
-		ands := make([]drops.Expression, 0, i+1)
-		for j := 0; j < i; j++ {
-			ands = append(ands, keysetEq(spec.Keys[j], values[j]))
-		}
-		ands = append(ands, strict)
-		if len(ands) == 1 {
-			ors = append(ors, ands[0])
-		} else {
-			ors = append(ors, And(ands...))
-		}
+	keys := make([]engine.SeekKey, len(spec.Keys))
+	for i, k := range spec.Keys {
+		keys[i] = keysetKey(k, values[i], forward)
 	}
-	if len(ors) == 1 {
-		return ors[0]
+	if guard := engine.Seek(keys, seekCaps); guard != nil {
+		return guard
 	}
 	// Or() of nothing renders FALSE, which is the right answer: the
-	// cursor sits on the last row the ordering can reach.
-	return Or(ors...)
+	// cursor is sitting on the last row the ordering can reach.
+	return Or()
 }
 
-// keysetEq is the equality term for a leading key. NULL = NULL is
-// NULL, so a NULL cursor value has to be matched with IS NULL.
-func keysetEq(k OrderKey, v any) drops.Expression {
-	c := k.Col.col()
-	if v == nil {
-		return IsNull(c)
-	}
-	return Eq(c, v)
-}
-
-// keysetStrict is the "strictly past this value" term for one key, or
-// nil when nothing can be past it.
+// keysetKey restates one key in the direction of the walk.
 //
 // Both servers sort NULL as the smallest value — first under ASC, last
 // under DESC — with no clause to change it, so the walk treats NULL as
@@ -599,25 +567,10 @@ func keysetEq(k OrderKey, v any) drops.Expression {
 // nullable. It is not free — an unnecessary disjunct is one more range
 // for the optimiser to merge — and on a NOT NULL column it can never
 // match anything.
-func keysetStrict(k OrderKey, v any, forward bool) drops.Expression {
+func keysetKey(k OrderKey, v any, forward bool) engine.SeekKey {
 	c := k.Col.col()
-	asc := !k.Desc
-	if !forward {
-		asc = !asc
-	}
-	if asc {
-		if v == nil {
-			return IsNotNull(c)
-		}
-		return Gt(c, v)
-	}
-	if v == nil {
-		return nil
-	}
-	if c.notNull {
-		return Lt(c, v)
-	}
-	return Or(Lt(c, v), IsNull(c))
+	desc := k.Desc == forward
+	return engine.SeekKey{Col: c, Value: v, Desc: desc, Nullable: !c.notNull, NullsFirst: !desc}
 }
 
 // validate reports why a spec cannot drive a keyset walk.

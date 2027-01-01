@@ -239,7 +239,7 @@ func cursorSpec(orderBys []OrderingColumn) CursorSpec {
 // one: a page whose last row held a NULL rendered a comparison against
 // NULL, which matches nothing, so the walk reported no further rows and
 // stopped short of every row behind that NULL with nothing anywhere
-// saying why. See [keysetStrict] for what replaces it.
+// saying why. See [keysetKey] for what replaces it.
 func cursorGuard(orderBys []OrderingColumn, cursor string) (drops.Expression, error) {
 	vals, err := Cursor(cursor).Decode()
 	if err != nil {

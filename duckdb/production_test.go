@@ -99,8 +99,8 @@ func TestCursorRoundTripsTypedValues(t *testing.T) {
 		t.Fatalf("decoded %v %v", vals, err)
 	}
 	sql, args := duckdb.Select(b).From(tbl).After(spec, c).OrderByCursor(spec).ToSQL()
-	want := `SELECT "t"."b" FROM "t" WHERE (("t"."a" < $1) OR (("t"."a" = $2) AND ("t"."b" > $3))) ORDER BY "t"."a" DESC, "t"."b" ASC`
-	if sql != want || len(args) != 3 {
+	want := `SELECT "t"."b" FROM "t" WHERE (("t"."a" <= $1) AND (("t"."a" < $2) OR (("t"."a" = $3) AND ("t"."b" > $4)))) ORDER BY "t"."a" DESC, "t"."b" ASC`
+	if sql != want || len(args) != 4 {
 		t.Errorf("keyset\n got: %s %v\nwant: %s", sql, args, want)
 	}
 	if _, err := duckdb.EncodeCursor(spec, nil, int64(1)); !errors.Is(err, duckdb.ErrBadCursor) {
@@ -160,5 +160,17 @@ func TestInTxRetriesOnlyWhatThePolicyNames(t *testing.T) {
 	})
 	if runs != 3 {
 		t.Errorf("nested InTx: %d runs, want the outer retry only", runs)
+	}
+}
+
+// AND binds tighter than OR, so a caller's disjunction joined bare to
+// the predicate beside it used to swallow it.
+func TestConjunctionBracketsACallersDisjunction(t *testing.T) {
+	tbl := duckdb.NewTable("t")
+	a := duckdb.Add(tbl, duckdb.BigInt("a"))
+	sql, _ := duckdb.Select(a).From(tbl).Where(drops.Raw("x OR y"), a.Eq(7)).ToSQL()
+	want := `SELECT "t"."a" FROM "t" WHERE ((x OR y) AND ("t"."a" = $1))`
+	if sql != want {
+		t.Errorf("got  %s\nwant %s", sql, want)
 	}
 }

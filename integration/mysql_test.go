@@ -3991,7 +3991,7 @@ type nullableRow struct {
 // Neither server takes NULLS FIRST / NULLS LAST, and both sort NULL as
 // the smallest value. The guard has to encode that placement itself, so
 // a walk over a nullable key is only correct if the server agrees with
-// what keysetStrict assumes.
+// what keysetKey assumes.
 func TestMySQLNullableSortKeyWalksEveryRow(t *testing.T) {
 	db := openMySQL(t)
 	ctx := context.Background()

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // Free-function operators, for building predicates over type-erased
@@ -233,6 +234,15 @@ type opExpr struct {
 	alias string
 }
 
+// Template implements [engine.Template], so that the shared engine can
+// read what this node is made of instead of rendering it to find out.
+func (o *opExpr) Template() (parts []string, operands []drops.Expression) {
+	if o.alias != "" {
+		return nil, nil
+	}
+	return o.parts, o.operands
+}
+
 // WriteSQL implements drops.Expression.
 func (o *opExpr) WriteSQL(b *drops.Builder) {
 	for i := 0; i < len(o.parts) || i < len(o.operands); i++ {
@@ -385,67 +395,8 @@ func (o *opBuilder) done() *opExpr {
 // on the way in. The render is of the operand alone and its text is
 // thrown away; only the shape is read.
 func bracketOperand(e drops.Expression) drops.Expression {
-	if e == nil || !escapesItsBrackets(e) {
+	if e == nil || !engine.Escapes(e) {
 		return e
 	}
 	return parens(e)
-}
-
-// escapesItsBrackets reports whether e's rendering can reach past
-// itself: a boolean operator at depth zero, which re-associates with
-// whatever is written beside it, or a comment or statement break, which
-// swallows it.
-//
-// Depth zero is the whole question. "(a OR b)" is one term and renders
-// unchanged; "a OR b" is two, and AND-ed with a guard it becomes
-// "a OR (b AND guard)". An EXISTS or a comparison has no boolean
-// operator of its own to re-associate with and is left exactly as it
-// was, which is what keeps every statement this package already
-// rendered rendering byte for byte.
-func escapesItsBrackets(e drops.Expression) bool {
-	sql, _ := drops.String(e)
-	depth, quote := 0, byte(0)
-	for i := 0; i < len(sql); i++ {
-		c := sql[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch c {
-		case '\'', '"':
-			quote = c
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case ';':
-			return true
-		case '-':
-			if depth == 0 && i+1 < len(sql) && sql[i+1] == '-' {
-				return true
-			}
-		case '/':
-			if depth == 0 && i+1 < len(sql) && sql[i+1] == '*' {
-				return true
-			}
-		case ' ':
-			if depth != 0 {
-				continue
-			}
-			rest := sql[i:]
-			for _, op := range []string{" or ", " and "} {
-				if len(rest) >= len(op) && strings.EqualFold(rest[:len(op)], op) {
-					return true
-				}
-			}
-		}
-	}
-	// Quoting or bracketing this could not follow to the end: where
-	// the term stops is then a question about escape conventions the
-	// server settles and this does not, so it is bracketed. Being
-	// wrong in this direction costs a pair of parentheses; being wrong
-	// in the other costs the predicate beside it.
-	return depth != 0 || quote != 0
 }

@@ -127,6 +127,10 @@ type ColRef interface {
 	col() *Column
 }
 
+// SQLAtom implements [engine.Atom]: a column reference is one term,
+// whatever is written beside it.
+func (c *Column) SQLAtom() drops.Expression { return c }
+
 // WriteSQL writes a table-qualified column reference, or a bare one
 // inside DDL that defines the table — see (*drops.Builder).BareIdents.
 func (c *Column) WriteSQL(b *drops.Builder) {

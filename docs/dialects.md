@@ -519,3 +519,32 @@ moving a query usually means swapping the import. Moving a *schema*
 means checking the type mapping, since the constructors are named for
 parity but the underlying types differ. The tables above are where the
 surprises are.
+
+## The shared engine
+
+`drops/engine` holds the query generation that is the same problem on
+every database. PostgreSQL, MySQL, SQLite, ClickHouse and DuckDB are
+built on it. It needs only a `drops.Dialect` for quoting and
+placeholders, so a dialect of your own can use it too.
+
+What differs between databases is what their planner can do with a form,
+and the dialect says so:
+
+| Dialect | `engine.Capabilities` | Keyset guard |
+|---|---|---|
+| PostgreSQL, SQLite | `RowSeek` | `(a, b) > (?, ?)` |
+| MySQL, MariaDB, ClickHouse | `DisjunctionSeek` | `a > ? OR (a = ? AND b > ?)` |
+| DuckDB, or an unknown planner | none | `a >= ? AND (a > ? OR (a = ? AND b > ?))` |
+
+```go
+guard := engine.Seek([]engine.SeekKey{
+    {Col: created, Value: last.Created, Desc: true},
+    {Col: id, Value: last.ID, Desc: true},
+}, engine.Capabilities{RowSeek: true})
+sql, args := drops.StringWithDialect(myDialect, guard)
+```
+
+`PerKeyLateral` and `PerKeyWindow` cap rows per parent. Use the first
+only when an index starts with the key. Nothing in the package resolves
+request-scoped filters: pass it statements your dialect has already
+scoped.

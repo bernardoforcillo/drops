@@ -768,13 +768,21 @@ func (s *SelectBuilder) One(ctx context.Context, dest any) error {
 
 // Count returns the number of rows the current SELECT would produce,
 // computed as SELECT count(*) FROM (<original>) AS _drops_count. The
-// original ORDER BY / LIMIT / OFFSET are kept inside the subquery so
-// LIMIT-aware page counts work correctly.
+// original LIMIT / OFFSET are kept inside the subquery so LIMIT-aware
+// page counts work correctly.
 //
-// For un-paginated counts on simple SELECTs, this is the natural and
-// safe shape — PostgreSQL will optimise the inner query as needed.
+// The ORDER BY is kept only where it can change the answer's rows. An
+// ordering has no effect on how many rows there are, and PostgreSQL
+// does not remove it from a subquery: it sorts the whole result, to
+// disk if need be, and then counts it.
 func (s *SelectBuilder) Count(ctx context.Context) (int64, error) {
-	inner, args, err := s.ToSQLCtx(ctx)
+	counted := s
+	if len(s.orderBys) > 0 && s.limit == nil && s.offset == nil && len(s.distinctOn) == 0 && !s.forUpdate {
+		cp := *s
+		cp.orderBys = nil
+		counted = &cp
+	}
+	inner, args, err := counted.ToSQLCtx(ctx)
 	if err != nil {
 		return 0, err
 	}

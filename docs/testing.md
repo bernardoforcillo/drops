@@ -12,6 +12,27 @@ a test author wrote down.
 That is a real check and it catches a lot. It also has a blind spot,
 and the blind spot has a track record.
 
+### Fuzzing
+
+`go test ./...` checks the saved inputs for each fuzz target. To run
+the full fuzz matrix on a pull request, add the `run-fuzz` label before
+the next push. The label alone does not start a run. CI runs every
+target for 30 seconds in the root, PostgreSQL, MySQL, SQLite and
+ClickHouse packages. Pushes to `main` run this matrix automatically.
+
+To reproduce a run locally, list the targets and choose one by name.
+
+```sh
+go test ./pg -list '^Fuzz'
+go test ./pg -run '^FuzzPgQuoteIdent$' -fuzz '^FuzzPgQuoteIdent$' -fuzztime=30s
+```
+
+To test another target, replace `FuzzPgQuoteIdent` in both flags.
+On failure, download
+the `fuzz-crashers-*` artifact and restore its `testdata/fuzz` files
+under the corresponding packages. Run the package tests to replay
+the saved input.
+
 ### OLAP and Iceberg
 
 Run these commands from the repository root.

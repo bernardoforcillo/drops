@@ -304,14 +304,11 @@ jobs:
   # cover is identifier and literal quoting, which is the boundary
   # between a name and the statement around it.
   #
-  # It is not in the pull-request path: a bounded budget over
-  # twenty-five targets is minutes, and a fuzzer that finds something
-  # on the twelfth run of the same code should not block the pull
-  # request that did not change it. On main and nightly, where a
-  # finding is acted on rather than waited for.
+  # Run on main. To opt a PR into the full matrix, add the run-fuzz
+  # label before pushing the next commit. Ordinary PRs run the seeds.
   fuzz:
     name: fuzz (quoting and binding)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-fuzz')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

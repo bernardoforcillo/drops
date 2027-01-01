@@ -23,6 +23,7 @@ difference, and [cloudflare.md](cloudflare.md) is the page for it.
 | Typed driver errors, retry | ✅ | sentinels only | ✅ | — | — | — |
 | Audit, tenancy, authz | ✅ | ✅ | ✅ | — | — | — |
 | Entity cache (`WithCache`) | ✅ | ✅ | ✅ | — | — | — |
+| [Cached SELECT](caching.md#any-select-on-any-dialect) (`Cached`) | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | [Result cache](caching.md#composing-a-cache-for-any-dialect) (`cache.LoadJSON`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Vector search | ✅ pgvector | — | — | ✅ built-in | — | ✅ native |
 
@@ -544,7 +545,25 @@ guard := engine.Seek([]engine.SeekKey{
 sql, args := drops.StringWithDialect(myDialect, guard)
 ```
 
-`PerKeyLateral` and `PerKeyWindow` cap rows per parent. Use the first
-only when an index starts with the key. Nothing in the package resolves
+`PerKeyLateral`, `PerKeyUnion` and `PerKeyWindow` cap rows per parent.
+Use the first two only when an index starts with the key. The latest 3 of
+2,000 children for each of 50 parents took, on one machine:
+
+| | No cap | `PerKeyWindow` | `PerKeyUnion`, indexed |
+|---|---|---|---|
+| MariaDB | 71 ms | 237 ms | 6 ms |
+| SQLite | 132 ms | 150 ms | 1.1 ms |
+
+On MySQL the index is found when it is declared with `AddIndex`. On
+SQLite, say so with `Indexed()`:
+
+```go
+db.Find(Authors).WithRel("posts", func(r *sqlite.RelConfig) {
+    r.OrderBy(PostID.Desc()).Limit(3).Indexed() // INDEX (author_id, id)
+})
+```
+
+`ResultCache` answers a statement from a `cache.Cache`. See
+[caching](caching.md#any-select-on-any-dialect). Nothing in the package resolves
 request-scoped filters: pass it statements your dialect has already
 scoped.

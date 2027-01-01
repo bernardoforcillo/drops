@@ -101,7 +101,7 @@ type Entity[T any] struct {
 	// topics, when set via WithTopics, gives the query cache
 	// something better than a TTL: a query's key embeds the
 	// generations of the topics it declared, and a write invalidates
-	// the topics it touched. See pg/topics.go.
+	// the topics it touched. See [engine.Topic].
 	topics *TopicIndex
 
 	// topicCols names the columns a write reports value topics for —
@@ -642,96 +642,69 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	// injects them here. Two places building the same predicate
 	// eventually disagree, and the way they disagree is that one of
 	// them stops being applied to a path somebody added later.
-	if e.cache != nil && !e.hasRowScope() {
-		return e.getCached(db, ctx, key, pred)
+	c := e.cacheFor(db)
+	if e.hasRowScope() {
+		c = nil
 	}
 	var out T
 	if e.fastScan != nil {
-		err := e.scanOneFast(ctx, db.Select().From(e.table).Where(pred), &out)
+		err := c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+			return e.scanOneFast(ctx, db.Select().From(e.table).Where(pred), dest.(*T))
+		})
 		return out, err
 	}
 	// Get addresses a row by primary key and has no vocabulary for
 	// loading a relation, so the strict-loading check would be an
 	// unconditional refusal rather than a signal about this query.
 	// Query(db) is the strict-checked path — see strict.go.
-	fb := db.Find(e.table).Where(pred)
-	fb.strict = false
-	err = fb.One(ctx, &out)
-	return out, err
-}
-
-// getCached is the cache-aware implementation of Get.
-func (e *Entity[T]) getCached(db *DB, ctx context.Context, pkValues []any, pred drops.Expression) (T, error) {
-	var out T
-	key := e.pkKey(pkValues)
-
-	// 1. Cache lookup.
-	if hit, err := e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	// 2. Single-flight to dedupe concurrent misses on the same key.
-	v, err := e.cache.sf.do(key, func() (any, error) {
-		// Re-check the cache: another caller may have populated it
-		// while we were queued.
-		var t T
-		if hit, err := e.cache.readPK(ctx, key, &t); err == nil && hit {
-			return t, nil
-		}
-		var err error
-		if e.fastScan != nil {
-			err = e.scanOneFast(ctx, db.Select().From(e.table).Where(pred), &t)
-		} else {
-			fb := db.Find(e.table).Where(pred)
-			fb.strict = false // as in Get: no relations to load here
-			err = fb.One(ctx, &t)
-		}
-		if err != nil {
-			return t, err
-		}
-		_ = e.cache.writeKey(ctx, key, t)
-		return t, nil
+	err = c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+		fb := db.Find(e.table).Where(pred)
+		fb.strict = false
+		return fb.One(ctx, dest)
 	})
-	if err != nil {
-		return out, err
-	}
-	return v.(T), nil
+	return out, err
 }
 
 // scanOneFast runs sel and decodes the first row via fastScan.
 // Returns ErrNoRows when sel produces no rows.
 func (e *Entity[T]) scanOneFast(ctx context.Context, sel *SelectBuilder, dest *T) error {
-	rows, err := e.projectFast(sel).Rows(ctx)
+	sql, args, err := e.projectFast(sel).ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
+	return sel.read(ctx, sql, args, dest, func(rows drops.Rows, dest any) error {
+		defer rows.Close()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return ErrNoRows
+		}
+		if err := e.fastScan(rows, dest.(*T)); err != nil {
 			return err
 		}
-		return ErrNoRows
-	}
-	if err := e.fastScan(rows, dest); err != nil {
-		return err
-	}
-	return rows.Err()
+		return rows.Err()
+	})
 }
 
 // scanAllFast runs sel and appends every row to dest via fastScan.
 func (e *Entity[T]) scanAllFast(ctx context.Context, sel *SelectBuilder, dest *[]T) error {
-	rows, err := e.projectFast(sel).Rows(ctx)
+	sql, args, err := e.projectFast(sel).ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var r T
-		if err := e.fastScan(rows, &r); err != nil {
-			return err
+	return sel.read(ctx, sql, args, dest, func(rows drops.Rows, dest any) error {
+		defer rows.Close()
+		out := dest.(*[]T)
+		for rows.Next() {
+			var r T
+			if err := e.fastScan(rows, &r); err != nil {
+				return err
+			}
+			*out = append(*out, r)
 		}
-		*dest = append(*dest, r)
-	}
-	return rows.Err()
+		return rows.Err()
+	})
 }
 
 // CreateMany INSERTs every row in rs in a single statement. Compared
@@ -761,6 +734,9 @@ func (e *Entity[T]) CreateMany(db *DB, ctx context.Context, rs []T) (drops.Resul
 		ins.Row(e.collectInsertBindings(v)...)
 	}
 	res, err := ins.Exec(ctx)
+	if err == nil {
+		e.invalidateTopicsConservatively(db, ctx)
+	}
 	return res, e.FieldError(err)
 }
 
@@ -803,6 +779,9 @@ func (e *Entity[T]) UpsertMany(db *DB, ctx context.Context, rs []T) (drops.Resul
 		cu = cu.Set(&exprBinding{col: cf.col, expr: Excluded(cf.col)})
 	}
 	res, err := cu.Done().Exec(ctx)
+	if err == nil {
+		e.invalidateRows(db, ctx, rs)
+	}
 	return res, e.FieldError(err)
 }
 
@@ -1002,13 +981,13 @@ func (e *Entity[T]) createWith(db *DB, ctx context.Context, r *T, bindings []Col
 	// can name exactly what it touched. This is the one write that
 	// invalidates precisely; see invalidateTopicsConservatively for
 	// why the others cannot.
-	e.invalidateTopics(ctx, nil, e.topicRow(r))
+	e.invalidateTopics(db, ctx, nil, e.topicRow(r))
 	// Through refreshPK rather than straight into the cache: the PK
 	// namespace is keyed by id alone and has no room for the scope, so
 	// a row this request may see is not a row the next request may. An
 	// unscoped entity stores it and the next Get hits; a scoped one
 	// deletes whatever is under the key. See refreshPK.
-	e.refreshPK(ctx, e.pkValuesOf(r), *r)
+	e.refreshPK(db, ctx, e.pkValuesOf(r), r)
 	return nil
 }
 
@@ -1098,10 +1077,10 @@ func (e *Entity[T]) Update(db *DB, ctx context.Context, r *T) error {
 		err = doUpdate(db)
 	}
 	if err == nil {
-		e.invalidateTopicsConservatively(ctx)
+		e.invalidateTopicsConservatively(db, ctx)
 	}
 	if err == nil {
-		e.refreshPK(ctx, e.pkValuesOf(r), *r)
+		e.refreshPK(db, ctx, e.pkValuesOf(r), r)
 	}
 	return e.FieldError(err)
 }
@@ -1143,8 +1122,8 @@ func (e *Entity[T]) Delete(db *DB, ctx context.Context, key ...any) (drops.Resul
 		err = doDelete(db)
 	}
 	if err == nil {
-		e.invalidatePK(ctx, key)
-		e.invalidateTopicsConservatively(ctx)
+		e.invalidatePK(db, ctx, key)
+		e.invalidateTopicsConservatively(db, ctx)
 	}
 	return res, e.FieldError(err)
 }
@@ -1356,9 +1335,7 @@ func (q *EntityQuery[T]) All(ctx context.Context) ([]T, error) {
 			return nil, err
 		}
 	}
-	if q.cacheable() {
-		return q.allCached(ctx)
-	}
+	q.attachCache()
 	if q.e.fastScan != nil && !q.fb.HasEagerLoads() {
 		var out []T
 		err := q.e.scanAllFast(ctx, q.fb.Select(), &out)
@@ -1378,9 +1355,8 @@ func (q *EntityQuery[T]) One(ctx context.Context) (T, error) {
 	}
 	ctx, cancel := q.e.budgetCtx(ctx)
 	defer cancel()
-	if q.cacheable() {
-		return q.oneCached(ctx)
-	}
+	q.attachCache()
+	q.fb.Limit(1)
 	if q.e.fastScan != nil && !q.fb.HasEagerLoads() {
 		var out T
 		err := q.e.scanOneFast(ctx, q.fb.Select(), &out)
@@ -1391,252 +1367,14 @@ func (q *EntityQuery[T]) One(ctx context.Context) (T, error) {
 	return out, err
 }
 
-// cacheable reports whether this query can be served from cache —
-// the entity must have a cache, and the query must not pull in
-// eager-loaded relations (those need the reflection-populated slice
-// for stitching).
-func (q *EntityQuery[T]) cacheable() bool {
-	return q.e.cache != nil && !q.fb.HasEagerLoads()
-}
-
-func (q *EntityQuery[T]) allCached(ctx context.Context) ([]T, error) {
-	// The RESOLVED statement, because that is the one the server sees:
-	// the tenant axis and the authorisation guard arrive as context
-	// filters, so a key taken from ToSQL is the same key for every
-	// tenant — one customer's rows answered from another's entry.
-	sql, args, err := q.fb.Select().ToSQLCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	key, ok, err := q.cacheKey(ctx, sql, args)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		// The scan fills rs through the pointer, so it has to finish
-		// before rs is read. Go orders the calls in a return
-		// statement but leaves the plain operand beside them
-		// unordered, so `return rs, scan(&rs)` reads a slice header
-		// the compiler is free to have copied first — today it does
-		// not, and nothing would say so if that changed.
-		var rs []T
-		var err error
-		if q.e.fastScan != nil {
-			err = q.e.scanAllFast(ctx, q.fb.Select(), &rs)
-		} else {
-			err = q.fb.All(ctx, &rs)
-		}
-		return rs, err
-	}
-	var out []T
-	if hit, err := q.e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := q.e.cache.sf.do(key, func() (any, error) {
-		var hits []T
-		if hit, err := q.e.cache.readPK(ctx, key, &hits); err == nil && hit {
-			return hits, nil
-		}
-		var rs []T
-		var rerr error
-		if q.e.fastScan != nil {
-			rerr = q.e.scanAllFast(ctx, q.fb.Select(), &rs)
-		} else {
-			rerr = q.fb.All(ctx, &rs)
-		}
-		if rerr != nil {
-			return rs, rerr
-		}
-		_ = q.e.cache.writeKey(ctx, key, rs)
-		return rs, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.([]T), nil
-}
-
-func (q *EntityQuery[T]) oneCached(ctx context.Context) (T, error) {
-	sql, args, err := q.fb.Select().ToSQLCtx(ctx)
-	if err != nil {
-		return *new(T), err
-	}
-	base, ok, err := q.cacheKey(ctx, sql, args)
-	if err != nil {
-		return *new(T), err
-	}
-	if !ok {
-		// Sequenced for the reason [EntityQuery.allCached] gives: the
-		// scan writes through the pointer, so it must happen before
-		// the value beside it is read.
-		var t T
-		var err error
-		if q.e.fastScan != nil {
-			err = q.e.scanOneFast(ctx, q.fb.Select(), &t)
-		} else {
-			err = q.fb.One(ctx, &t)
-		}
-		return t, err
-	}
-	key := base + ":one"
-	var out T
-	if hit, err := q.e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := q.e.cache.sf.do(key, func() (any, error) {
-		var t T
-		if hit, err := q.e.cache.readPK(ctx, key, &t); err == nil && hit {
-			return t, nil
-		}
-		var rerr error
-		if q.e.fastScan != nil {
-			rerr = q.e.scanOneFast(ctx, q.fb.Select(), &t)
-		} else {
-			rerr = q.fb.One(ctx, &t)
-		}
-		if rerr != nil {
-			return t, rerr
-		}
-		_ = q.e.cache.writeKey(ctx, key, t)
-		return t, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.(T), nil
-}
-
-// DependsOn declares the topics whose invalidation must evict this
-// query's cached result.
-//
-// Without it a cached query expires on its TTL and nothing else,
-// which is what [EntityCache] has always done and is often the right
-// trade. With it the entry is also dropped the moment a write touches
-// one of the topics — see pg/topics.go for how to pick them, and for
-// the one rule that keeps it safe: a filtered query declares
-// [UnscopedTopic] plus its [ValueTopic]s, and an unfiltered one
-// declares [TableTopic].
-//
-//	Orders.Query().
-//	    Where(pg.Eq(OrderCustomer, id)).
-//	    DependsOn(
-//	        pg.UnscopedTopic("orders"),
-//	        pg.ValueTopic("orders", "customer_id", id),
-//	    ).
-//	    All(ctx)
-//
-// It has no effect unless the entity has both a cache
-// ([Entity.WithCache]) and an index ([Entity.WithTopics]).
-func (q *EntityQuery[T]) DependsOn(topics ...Topic) *EntityQuery[T] {
-	q.deps = append(q.deps, topics...)
-	return q
-}
-
-// cacheKey builds the key for a cached query, and reports whether the
-// query may be served from cache at all.
-//
-// ok is false when the query declared topics and their generations
-// could not be read. Serving from a key whose freshness cannot be
-// established is the one outcome that is worse than not caching, so
-// the read falls through to the database instead.
-func (q *EntityQuery[T]) cacheKey(ctx context.Context, sql string, args []any) (key string, ok bool, err error) {
-	base := queryKey(q.e.table.Name(), sql, args)
-	if len(q.deps) == 0 || q.e.topics == nil {
-		return base, true, nil
-	}
-	stamp, err := q.e.topics.Stamp(ctx, q.deps...)
-	if err != nil {
-		return "", false, nil
-	}
-	return base + ":" + stamp, true, nil
-}
-
-// WithTopics attaches a [TopicIndex] so queries on this entity can
-// declare dependencies with [EntityQuery.DependsOn] and writes
-// announce what they touched.
-//
-// columns names the columns a write reports value topics for: the
-// foreign keys, the tenant id, the columns queries are scoped by.
-// Naming a column that no query scopes by costs one wasted
-// invalidation per write; omitting one that a query does scope by
-// leaves that query's entry alive until its TTL, which is the failure
-// this is meant to prevent — so err towards naming more.
-//
-// Every write through the entity (Create, Update, Save, Delete) then
-// invalidates [TableTopic] plus the value topics of the named
-// columns, on both sides of the change. A statement that bypasses the
-// entity layer announces nothing, and owes the cache a
-// [TopicIndex.InvalidateTable].
-func (e *Entity[T]) WithTopics(idx *TopicIndex, columns ...string) *Entity[T] {
-	e.topics = idx
-	e.topicCols = append([]string(nil), columns...)
-	return e
-}
-
-// invalidateTopics announces a row change to the entity's topic
-// index. before and after may each be nil (an insert has no before,
-// a delete no after).
-//
-// Failures are swallowed the way the primary-key invalidation above
-// swallows them: a cache that could not be told about a write serves
-// stale rows until their TTL, and turning that into a failed write
-// would take the application down for a cache outage.
-func (e *Entity[T]) invalidateTopics(ctx context.Context, before, after map[string]any) {
-	if e.topics == nil {
+// attachCache makes the query read through the entity's cache, unless it
+// pulls in relations: those are stitched onto the rows by queries of
+// their own, which no key here accounts for.
+func (q *EntityQuery[T]) attachCache() {
+	sel := q.fb.Select()
+	if q.fb.HasEagerLoads() {
+		sel.results = nil
 		return
 	}
-	_ = e.topics.InvalidateRow(ctx, e.table.Name(), before, after, e.topicCols...)
-}
-
-// topicRow renders the entity's topic columns out of a value, for the
-// invalidation announcement. Columns the struct does not map are
-// absent rather than nil — see [TopicIndex.InvalidateRow] for why the
-// difference matters.
-func (e *Entity[T]) topicRow(v *T) map[string]any {
-	if e.topics == nil || v == nil || len(e.topicCols) == 0 {
-		return nil
-	}
-	row := make(map[string]any, len(e.topicCols))
-	for _, name := range e.topicCols {
-		for _, cf := range e.colFields {
-			if cf.col.Name() != name {
-				continue
-			}
-			rv := reflect.Indirect(reflect.ValueOf(v))
-			if rv.Kind() == reflect.Struct {
-				row[name] = rv.FieldByIndex(cf.field).Interface()
-			}
-			break
-		}
-	}
-	return row
-}
-
-// invalidateTopicsConservatively announces a change to the entity's
-// table that cannot name the values it affected.
-//
-// Update, Save, Delete and Patch all land here, and the reason is the
-// same for each: drops does not read a row before writing it, so it
-// knows what the row became and not what it was. An update that moves
-// an order from customer 7 to customer 9 changes the answer to both
-// "orders of 7" and "orders of 9", and an invalidation built from the
-// new value alone would leave customer 7's cached list holding a row
-// that has left it. Reading the old row first would make every write
-// two round trips to buy precision most callers do not need.
-//
-// So these writes reach every query on the table, which is correct
-// and blunt. Two ways to get the precision back when it matters:
-//
-//   - Call [TopicIndex.InvalidateRow] directly with the before-image
-//     you already have.
-//   - Drive invalidation from the change stream instead. A logical
-//     replication consumer is handed both images by the server (see
-//     [ReplicaIdentityFull]), so it can be exact without any extra
-//     read — which is how InstantDB does it, and the reason its
-//     invalidation is precise where a write-path hook cannot be.
-func (e *Entity[T]) invalidateTopicsConservatively(ctx context.Context) {
-	if e.topics == nil {
-		return
-	}
-	_ = e.topics.InvalidateTable(ctx, e.table.Name())
+	q.e.attachCache(sel, q.deps)
 }

@@ -1,11 +1,19 @@
-package pg
+package engine
 
 import (
 	"strings"
 	"testing"
 )
 
-// queryKey is the only thing keeping one tenant's cached result set
+func queryKey(table, sql string, args []any) string {
+	key, ok := ResultKey(table, sql, args)
+	if !ok {
+		panic("no key")
+	}
+	return key
+}
+
+// The key is the only thing keeping one tenant's cached result set
 // apart from another's — the tenant predicate is resolved by the
 // executor, so two tenants asking the same question send the same SQL
 // and differ only in a bound argument. These are the properties that
@@ -90,6 +98,12 @@ func TestQueryKeyIsBuiltForIsolation(t *testing.T) {
 	}
 	if got, want := len(digest), 64; got != want {
 		t.Errorf("digest length in hex digits: got = %v, want %v", got, want)
+	}
+
+	// Two statements must not be able to trade text for arguments
+	// either: the SQL is length-prefixed like the values.
+	if queryKey(table, "SELECT 1", []any{"x"}) == queryKey(table, "SELECT 1x", nil) {
+		t.Error("sql and a trailing argument produce one key")
 	}
 }
 

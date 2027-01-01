@@ -98,6 +98,7 @@ var columnKeySites = map[string]keyComparison{
 	"pg/entity.go:Update":             {keyOwnHandles, "compares the entity's own colFields against its own version column"},
 	"pg/patch.go:ownsColumn":          {keyFailsClosed, "looks the name up on the entity's table FIRST and then asks key, so a same-name stranger is found and refused as ErrForeignColumn"},
 	"pg/find.go:indexLeadsWith":       {keyFailsClosed, "picks a plan, not a column: a stranger reads as no index and the load takes the window form, which returns the same rows"},
+	"mysql/find.go:indexLeadsWith":    {keyFailsClosed, "as pg: a stranger reads as no index and the load takes the window form, which returns the same rows"},
 	"pg/page.go:resolveOrderBys":      {keyFailsClosed, "an ordering handle with no matching struct field is refused before the query runs; ORDER BY renders qualified besides"},
 	"pg/page.go:encodeCursor":         {keyFailsClosed, "same refusal on the way back out: a cursor is built from struct fields, and a stranger has none"},
 	"pg/snapshot.go:BuildSnapshot":    {keyOwnHandles, "reads the key set off the table's own declared columns; no caller handle is involved"},

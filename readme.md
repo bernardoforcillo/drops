@@ -54,8 +54,8 @@ Pre-1.0, and the API can still move. Six dialects ship today:
   bounded connection pool, with `TTL` via the meta-get command
   (`mg`, Memcached 1.6+). Zero deps; `MultiCache`, `KeyPrefix`, `Hook`.
 - **`drops/cache/objectstore`** — a disk or bucket cache over any
-  `storage.Store`. Use `cache.LoadJSON` for JSON-compatible results
-  from any dialect. See [composing a cache](docs/caching.md).
+  `storage.Store`. `Cached` on any SQL dialect's SELECT reads through
+  it, and `cache.LoadJSON` covers everything else. See [composing a cache](docs/caching.md).
 - **`drops/cache/tiered`** — two-level L1 + L2 read-through /
   write-through cache composing any two `cache.Cache` backends (e.g.
   memory in front of redis). Backfills L1 on L2 hits, caps local

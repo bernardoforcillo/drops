@@ -48,10 +48,11 @@ func (e *Entity[T]) SoftDeleteByID(db *DB, ctx context.Context, id any, sd SoftD
 	if err != nil {
 		return nil, err
 	}
-	return db.Update(e.table).IgnoreFilters(FilterSoftDelete).
+	res, err := db.Update(e.table).IgnoreFilters(FilterSoftDelete).
 		SetExpr(sd.DeletedAt.Column, drops.Raw("CURRENT_TIMESTAMP")).
 		Where(pred).
 		Exec(ctx)
+	return e.written(db, ctx, []any{id}, res, err)
 }
 
 // Restore clears deletedAt (SET deletedAt = NULL) for the row whose
@@ -66,8 +67,9 @@ func (e *Entity[T]) Restore(db *DB, ctx context.Context, id any, sd SoftDeleteCo
 	// SetNull rather than the literal token: this is the one
 	// statement in drops that used to have to splice a NULL, because
 	// nothing typed could produce one.
-	return db.Update(e.table).IgnoreFilters(FilterSoftDelete).
+	res, err := db.Update(e.table).IgnoreFilters(FilterSoftDelete).
 		Set(sd.DeletedAt.SetNull()).
 		Where(pred).
 		Exec(ctx)
+	return e.written(db, ctx, []any{id}, res, err)
 }

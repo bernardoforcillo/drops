@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // DB is the entry point for issuing PostgreSQL queries through a
@@ -35,6 +36,10 @@ type DB struct {
 	// Entity.Query refuse a query that would leave a declared
 	// relation field unloaded. See strict.go.
 	strictLoading bool
+
+	// afterCommit collects the cache invalidations of the transaction
+	// InTx opened, and is nil outside one. See cache.go.
+	afterCommit *engine.AfterCommit
 }
 
 // New wraps a drops.Driver as a DB.
@@ -138,7 +143,7 @@ func (db *DB) BeginTx(ctx context.Context, opts sql.TxOptions) (*DB, drops.Tx, e
 // of DB has a disposition here, and each disposition is what bind
 // does.
 func (db *DB) bind(tx drops.Tx) *DB {
-	return &DB{drv: tx, hook: db.hook, tracer: db.tracer, strictLoading: db.strictLoading}
+	return &DB{drv: tx, hook: db.hook, tracer: db.tracer, strictLoading: db.strictLoading, afterCommit: db.afterCommit}
 }
 
 // InTx runs fn inside a transaction. The transaction is committed if fn
@@ -208,6 +213,16 @@ func (db *DB) inTxOnce(ctx context.Context, opts sql.TxOptions, fn func(*DB) err
 	inner, tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
+	}
+	// A nested transaction leaves its invalidations to the outer one:
+	// nothing it wrote is visible before that commits.
+	if db.afterCommit == nil {
+		inner.afterCommit = &engine.AfterCommit{}
+		defer func() {
+			if err == nil {
+				inner.afterCommit.Run(ctx)
+			}
+		}()
 	}
 	rollback := func() {
 		rctx, cancel := rollbackCtx(ctx)

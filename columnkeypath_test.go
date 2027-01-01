@@ -85,6 +85,7 @@ var keyPathExemptions = map[string]string{
 		"stranger has none",
 	"pg/find.go:indexLeadsWith": "the answer picks between two statements that return the same rows; a " +
 		"stranger reads as no index, and the load takes the window form",
+	"mysql/find.go:indexLeadsWith": "as pg: the answer picks between two statements that return the same rows",
 	"pg/insert.go:columnsOf": "a stranger becomes a SECOND entry in the column list, and stampTenantColumn " +
 		"checks every occurrence of the axis by rendered name before the duplicate reaches the server",
 	"pg/entity.go:CreateCols": "the column-list loop refuses another table's handle by table name, and a " +

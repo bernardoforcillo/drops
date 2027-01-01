@@ -43,10 +43,12 @@ func resultsCache(dir string, shared storage.Store) (cache.Cache, error) {
 }
 ```
 
-For PostgreSQL, SQLite (including D1) and MySQL, pass the stack to
-WithCache. For any dialect, including DuckDB, ClickHouse and Qdrant,
-wrap a read with cache.LoadJSON. Pass nil to disable caching. This
-example uses an entity query with a JSON-compatible result.
+On every SQL dialect, pass the stack to engine.NewResultCache and add
+[Cached](#any-select-on-any-dialect) to a SELECT. On PostgreSQL, SQLite
+(including D1) and MySQL, entities take it with WithCache. For Qdrant, or
+for a result that is not one SELECT, wrap the read with cache.LoadJSON.
+Pass nil to disable caching. This example uses an entity query with a
+JSON-compatible result.
 
 ```go
 rows, err := cache.LoadJSON(ctx, stack, key, time.Hour, query.All)
@@ -67,6 +69,44 @@ uses RAM and disappears with the instance. For small results start
 with RAM only. Add shared storage when repeated cold starts justify
 the extra operations. The snapshot cache in duckdbgcs is independent.
 
+## Any SELECT, on any dialect
+
+The cache is part of the query engine, so PostgreSQL, MySQL, SQLite,
+ClickHouse and DuckDB share one implementation:
+
+```go
+results := engine.NewResultCache(stack, time.Minute)
+
+err := db.Select().From(Orders).Where(OrderCustomer.Eq(id)).
+    Cached(results,
+        engine.UnscopedTopic("orders"),
+        engine.ValueTopic("orders", "customer_id", id)).
+    All(ctx, &orders)
+
+// After a write that did not go through an entity:
+err = results.InvalidateTable(ctx, "orders")
+```
+
+- It covers `All`, `One` and, where the builder has it, `Count`. On
+  DuckDB the methods are `Scan` and `ScanOne`.
+- [Topics](#topics) are optional. Without any, a result lives for the TTL.
+- The key is made from the statement the request sends, with its tenant
+  and other filters in it. Two tenants never share an entry.
+- Concurrent misses run one query, and every caller gets its own rows.
+- In a transaction, or with `FOR UPDATE` and the like, the query always
+  runs.
+- A result that could not be stored without losing part of it is not
+  stored: a field type with unexported state and no `MarshalBinary` is
+  the usual case. The query then runs every time.
+- The key does not know which database it ran on. When two databases
+  share a backend, give each a `results.Namespace("name")`.
+
+A cached result costs a key and a decode: about 30 µs for 50 rows from
+memory, where an indexed PostgreSQL query on the same machine took 145 µs.
+It pays off with slow queries and busy databases, not with fast lookups.
+
+## Entities
+
 A read-through cache on an entity is four lines:
 
 ```go
@@ -76,9 +116,14 @@ var Docs = pg.NewAutoEntity[Doc]("docs").
 
 `Get` serves from the cache and dedupes concurrent misses through a
 single-flight group, so a thundering herd of "give me user 42"
-resolves to one query. `Update`, `Save` and `Delete` drop the entry.
-That part is easy, because a primary-key entry has exactly one thing
-that can invalidate it.
+resolves to one query. Every write through the entity that addresses a
+row by key drops the entry. That part is easy, because a primary-key
+entry has exactly one thing that can invalidate it.
+
+In a transaction, reads skip the cache and nothing is stored. Entries are
+dropped when the write runs and again when `InTx` commits, because
+another request may have cached the old row in between. With `Begin` only
+the first happens: repeat the invalidation after your `Commit`.
 
 Query results are the hard part, and until recently drops was honest
 about giving up on them:
@@ -187,9 +232,8 @@ cannot be established is the one outcome worse than not caching.
 
 ## Why the topics are declared, not derived
 
-drops could not read them off the query even if it wanted to. A
-`drops.Expression` is a closure that writes SQL, not a tree to walk, so
-between `Where` and the statement there is nothing to inspect.
+drops cannot always read them off the query. A `drops.Raw` fragment or an
+`ExprFunc` only writes SQL, and nothing says which rows it looks at.
 
 The failure modes settle it anyway. A derivation that quietly missed a
 predicate would produce a cache that serves stale rows and reports
@@ -203,10 +247,10 @@ touched:
 
 ```go
 // Create → InvalidateRow(nil, after) — precise.
-// Update / Save / Delete / Patch → InvalidateTable — the whole table.
+// Update / Save / Delete / Patch / bulk writes → InvalidateTable — the whole table.
 ```
 
-The reason is the same for each of the four: **drops does not read a
+For a bulk insert it is the cost of naming every row. For the others: **drops does not read a
 row before writing it**, so it knows what the row became and not what
 it was. An update that moves an order from customer 7 to customer 9
 changes the answer to both "orders of 7" and "orders of 9", and an

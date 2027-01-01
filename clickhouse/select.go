@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // SelectBuilder composes a ClickHouse SELECT. It mirrors the drops/pg
@@ -60,6 +61,10 @@ type SelectBuilder struct {
 	// resolved marks the copy resolveCtx produced, so a statement
 	// nested in another is not resolved twice.
 	resolved bool
+
+	// results, and topics are what Cached asked for.
+	results *engine.ResultCache
+	topics  []engine.Topic
 }
 
 // dropsContextFilters reports whether this statement's opt-out reaches
@@ -673,20 +678,20 @@ func (s *SelectBuilder) Rows(ctx context.Context) (drops.Rows, error) {
 
 // All scans every row into dest.
 func (s *SelectBuilder) All(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
+	sql, args, err := s.ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	return scanAll(rows, dest)
+	return s.read(ctx, sql, args, dest, scanAll)
 }
 
 // One scans the first row into dest. Returns ErrNoRows if empty.
 func (s *SelectBuilder) One(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
+	sql, args, err := s.ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	return scanOne(rows, dest)
+	return s.read(ctx, sql, args, dest, scanOne)
 }
 
 // Count wraps the current SELECT in `SELECT count() FROM (... )`.
@@ -696,17 +701,19 @@ func (s *SelectBuilder) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	sql := "SELECT count() FROM (" + inner + ") AS _drops_count"
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return 0, err
-	}
+	var n int64
+	err = s.read(ctx, sql, args, &n, scanCount)
+	return n, err
+}
+
+// scanCount reads the single number a count returns.
+func scanCount(rows drops.Rows, dest any) error {
 	defer rows.Close()
 	if !rows.Next() {
-		return 0, rows.Err()
+		return rows.Err()
 	}
-	var n int64
-	if err := rows.Scan(&n); err != nil {
-		return 0, err
+	if err := rows.Scan(dest); err != nil {
+		return err
 	}
-	return n, rows.Err()
+	return rows.Err()
 }

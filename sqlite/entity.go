@@ -38,6 +38,11 @@ type Entity[T any] struct {
 	guard Guard        // AuthorizeWith (authz.go)
 	cache *EntityCache // WithCache (cache.go)
 
+	// topics and topicCols are WithTopics: the index writes announce
+	// themselves on, and the columns they report values of.
+	topics    *TopicIndex
+	topicCols []string
+
 	// rowType is T with its pointers stripped — the type NewEntity
 	// mapped the columns against. It is held rather than recomputed
 	// because it is the key an entity's row-scope filters are
@@ -376,41 +381,18 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	// injects them here. Two places building the same predicate
 	// eventually disagree, and the way they disagree is that one of
 	// them stops being applied to a path somebody added later.
-	if e.cache != nil && !e.hasRowScope() {
-		return e.getCached(db, ctx, key, pred)
+	if c := e.cacheFor(db); c != nil && !e.hasRowScope() {
+		err := c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+			return db.Select(e.selectCols()...).From(e.table).Where(pred).One(ctx, dest)
+		})
+		return out, err
 	}
 	err = db.Select(e.selectCols()...).From(e.table).Where(pred).One(ctx, &out)
 	return out, err
 }
 
-// getCached is the cache-aware implementation of Get. Concurrent misses
-// for the same key collapse to one DB read via the single-flight group.
-func (e *Entity[T]) getCached(db *DB, ctx context.Context, pkValues []any, pred drops.Expression) (T, error) {
-	var out T
-	key := e.pkKey(pkValues)
-	if hit, err := e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := e.cache.sf.do(key, func() (any, error) {
-		var t T
-		if hit, err := e.cache.readPK(ctx, key, &t); err == nil && hit {
-			return t, nil
-		}
-		sel := db.Select(e.selectCols()...).From(e.table).Where(pred)
-		if serr := sel.One(ctx, &t); serr != nil {
-			return nil, serr
-		}
-		_ = e.cache.writeKey(ctx, key, t)
-		return t, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.(T), nil
-}
-
 // Create inserts r. Stamps the tenant (when scoped), writes an audit row
-// in the same transaction (when audited), and populates the cache.
+// in the same transaction (when audited), and invalidates the cache.
 func (e *Entity[T]) Create(db *DB, ctx context.Context, r *T) error {
 	if err := e.stampTenant(ctx, r); err != nil {
 		return err
@@ -435,11 +417,10 @@ func (e *Entity[T]) Create(db *DB, ctx context.Context, r *T) error {
 		err = do(db)
 	}
 	if err == nil {
-		// Through refreshPK rather than straight into the cache: the PK
-		// namespace has no room for the scope, so a scoped entity must
-		// not put a row there — and deletes whatever is under the key.
-		// See refreshPK.
-		e.refreshPK(ctx, e.pkValuesOf(r), *r)
+		// The entry is removed rather than replaced: r is what was
+		// sent, and a column the server filled in is still zero in it.
+		e.invalidatePK(db, ctx, e.pkValuesOf(r))
+		e.invalidateCreated(db, ctx, r)
 	}
 	return err
 }
@@ -502,7 +483,11 @@ func (e *Entity[T]) CreateMany(db *DB, ctx context.Context, rows []T) (drops.Res
 	for _, vals := range e.alignBindings(bound) {
 		ins.Values(vals...)
 	}
-	return ins.Exec(ctx)
+	res, err := ins.Exec(ctx)
+	if err == nil {
+		e.invalidateTopicsConservatively(db, ctx)
+	}
+	return res, err
 }
 
 // alignBindings widens every row to the same column list.
@@ -581,7 +566,7 @@ func rowsMatchColumns(rows [][]ColumnValue, cols []*Column) bool {
 
 // Update writes every non-PK column of r, matched by primary key. Applies
 // the tenant scope and authorization guard, records an audit row in the
-// same transaction (when audited), and refreshes the cache.
+// same transaction (when audited), and invalidates the cache.
 func (e *Entity[T]) Update(db *DB, ctx context.Context, r *T) error {
 	// Stamped before the row is read into bindings, so an UPDATE
 	// carries the ctx tenant in its SET list rather than whatever the
@@ -614,7 +599,10 @@ func (e *Entity[T]) Update(db *DB, ctx context.Context, r *T) error {
 		err = do(db)
 	}
 	if err == nil {
-		e.refreshPK(ctx, pkVals, *r)
+		// Removed rather than replaced: the UPDATE may have matched no
+		// row, and then r describes one that does not exist.
+		e.invalidatePK(db, ctx, pkVals)
+		e.invalidateTopicsConservatively(db, ctx)
 	}
 	return err
 }
@@ -644,7 +632,8 @@ func (e *Entity[T]) Delete(db *DB, ctx context.Context, key ...any) (drops.Resul
 		err = do(db)
 	}
 	if err == nil {
-		e.invalidatePK(ctx, key)
+		e.invalidatePK(db, ctx, key)
+		e.invalidateTopicsConservatively(db, ctx)
 	}
 	return res, err
 }
@@ -685,6 +674,9 @@ func (e *Entity[T]) Query(db *DB) *EntityQuery[T] {
 type EntityQuery[T any] struct {
 	e  *Entity[T]
 	sb *SelectBuilder
+
+	// deps are the topics declared with DependsOn.
+	deps []Topic
 }
 
 // applyScopes used to AND the ctx tenant predicate and the
@@ -745,9 +737,7 @@ func (q *EntityQuery[T]) All(ctx context.Context) ([]T, error) {
 	if err := q.applyScopes(ctx); err != nil {
 		return nil, err
 	}
-	if q.e.cache != nil {
-		return q.allCached(ctx)
-	}
+	q.e.attachCache(q.sb, q.deps)
 	var out []T
 	if err := q.sb.All(ctx, &out); err != nil {
 		return nil, err
@@ -763,73 +753,7 @@ func (q *EntityQuery[T]) One(ctx context.Context) (T, error) {
 		return out, err
 	}
 	q.sb.Limit(1)
-	if q.e.cache != nil {
-		return q.oneCached(ctx)
-	}
+	q.e.attachCache(q.sb, q.deps)
 	err := q.sb.One(ctx, &out)
 	return out, err
-}
-
-// allCached and oneCached read the rendered query through the entity
-// cache. Both go through the single-flight group so a cold key under
-// concurrent load issues one query rather than one per caller — the
-// stampede protection the PK path already had.
-func (q *EntityQuery[T]) allCached(ctx context.Context) ([]T, error) {
-	// The RESOLVED statement, because that is the one the server sees:
-	// the tenant axis and the authorisation guard arrive as context
-	// filters, so a key taken from ToSQL is the same key for every
-	// tenant — one customer's rows answered from another's entry.
-	sql, args, err := q.sb.ToSQLCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	key := queryKey(q.e.table.Name(), sql, args)
-	var out []T
-	if hit, err := q.e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := q.e.cache.sf.do(key, func() (any, error) {
-		var hits []T
-		if hit, rErr := q.e.cache.readPK(ctx, key, &hits); rErr == nil && hit {
-			return hits, nil
-		}
-		var rs []T
-		if qErr := q.sb.All(ctx, &rs); qErr != nil {
-			return rs, qErr
-		}
-		_ = q.e.cache.writeKey(ctx, key, rs)
-		return rs, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.([]T), nil
-}
-
-func (q *EntityQuery[T]) oneCached(ctx context.Context) (T, error) {
-	sql, args, err := q.sb.ToSQLCtx(ctx)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	key := queryKey(q.e.table.Name(), sql, args) + ":one"
-	var out T
-	if hit, err := q.e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := q.e.cache.sf.do(key, func() (any, error) {
-		var t T
-		if hit, rErr := q.e.cache.readPK(ctx, key, &t); rErr == nil && hit {
-			return t, nil
-		}
-		if qErr := q.sb.One(ctx, &t); qErr != nil {
-			return t, qErr
-		}
-		_ = q.e.cache.writeKey(ctx, key, t)
-		return t, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.(T), nil
 }

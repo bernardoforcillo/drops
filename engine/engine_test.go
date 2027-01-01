@@ -139,7 +139,7 @@ func TestPerKey(t *testing.T) {
 	}
 	rn := engine.RowNumber(col("fk"), []drops.Expression{col("a"), col("b")})
 	got, args = drops.String(engine.PerKeyWindow(rn, 2, 3))
-	want = "SELECT * FROM (ROW_NUMBER() OVER (PARTITION BY fk ORDER BY a, b) AS _rn) AS _ranked WHERE _rn > $1 AND _rn <= $2"
+	want = "SELECT * FROM (ROW_NUMBER() OVER (PARTITION BY fk ORDER BY a, b) AS _rn) AS _ranked WHERE _rn > $1 AND _rn <= $2 ORDER BY _rn"
 	if got != want || !reflect.DeepEqual(args, []any{2, 5}) {
 		t.Errorf("got  %s %v\nwant %s", got, args, want)
 	}

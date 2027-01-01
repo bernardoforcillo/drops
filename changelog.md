@@ -17,6 +17,15 @@ once a 1.0 is cut.
   A dialect passes an `engine.Capabilities` saying what its planner can
   do. All five SQL dialects use it, and so can one of your own. See
   [the engine](docs/dialects.md#the-shared-engine).
+- `engine.ResultCache`, and `SelectBuilder.Cached` on all five SQL
+  dialects: any SELECT can be answered from a `cache.Cache` and
+  invalidated by topic. The entity caches are built on it. See
+  [caching](docs/caching.md#any-select-on-any-dialect).
+- `mysql`, `sqlite`: `WithTopics` and `DependsOn` on entities, as on
+  PostgreSQL.
+- `mysql`, `sqlite`: `FindBuilder.WithRel` filters, sorts and caps an
+  eager-loaded relation per parent. `RelConfig.Indexed` says that an
+  index starts with the join key, which a fast cap needs.
 
 ### Changed
 
@@ -39,11 +48,36 @@ arguments a hook sees. The rows are the same.
   `WhereHas` render as `EXISTS` and `NOT EXISTS`.
 - `pg`: relation loads pad their key list to a power of two, so loads of
   different sizes share a prepared statement.
+- The topic types moved to `drops/engine`. `pg.Topic`, `pg.TopicIndex`
+  and their constructors still work.
+- Cached reads in a transaction go to the database, and nothing they read
+  is stored.
+- `mysql`, `sqlite`: `Create` and `Update` remove the cached row instead
+  of storing the struct that was sent.
+- Entries written by earlier releases are misses.
 - Rendering no longer renders a predicate once per level of nesting to
   decide whether it needs brackets.
 
 ### Fixed
 
+- Entity caches returned NULL for a nullable column holding `0`, `false`
+  or `""`. They also returned a row without the fields an entry written
+  for another struct, or by another release, did not have.
+- Entity caches could hold a row that was never committed, or keep the
+  old one after a commit when another request read it during the
+  transaction.
+- `mysql`, `sqlite`: a cached row survived `Patch`, `SoftDeleteByID` and
+  `Restore`, and could hold zeros for columns the server had filled in.
+- `pg`, `mysql`: a cached row survived `UpsertMany`. `pg`: `CreateMany` and
+  `UpsertMany` did not announce their topics.
+- A write to a nullable topic column did not invalidate the queries
+  scoped by it.
+- Two bound arguments whose type prints a redacted form shared a cache
+  key.
+- Callers waiting for the same cached read shared its rows, failed when
+  the first of them was cancelled, and blocked for good if it panicked.
+- `pg`: `EntityQuery.One` with a fast scanner sent the query without a
+  `LIMIT 1`.
 - `duckdb`: `And`, `Or` and `Not` bracket a caller's fragment.
   `And(drops.Raw("a OR b"), guard)` rendered `a OR b AND guard`, and rows
   matching `a` came back whatever the guard said.

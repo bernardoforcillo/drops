@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // SelectBuilder composes a SELECT statement.
@@ -53,6 +54,12 @@ type SelectBuilder struct {
 	// so the tenant is bound twice and a filter that refuses would
 	// refuse a statement that had already been answered.
 	resolved bool
+
+	// results, topics and topicIndex are what Cached asked for, or the
+	// entity this query belongs to. See cache.go.
+	results    *engine.ResultCache
+	topics     []engine.Topic
+	topicIndex *engine.TopicIndex
 }
 
 type setOp struct {
@@ -749,21 +756,21 @@ func (s *SelectBuilder) Rows(ctx context.Context) (drops.Rows, error) {
 // All executes the SELECT and scans every row into dest, which must be a
 // pointer to a slice of structs (or pointer-to-structs).
 func (s *SelectBuilder) All(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
+	sql, args, err := s.ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	return scanAll(rows, dest)
+	return s.read(ctx, sql, args, dest, scanAll)
 }
 
 // One executes the SELECT and scans the first row into dest. Returns
 // ErrNoRows if no row is produced.
 func (s *SelectBuilder) One(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
+	sql, args, err := s.ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	return scanOne(rows, dest)
+	return s.read(ctx, sql, args, dest, scanOne)
 }
 
 // Count returns the number of rows the current SELECT would produce,
@@ -787,22 +794,9 @@ func (s *SelectBuilder) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	sql := "SELECT count(*) FROM (" + inner + ") AS _drops_count"
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return 0, err
-		}
-		return 0, nil
-	}
 	var n int64
-	if err := rows.Scan(&n); err != nil {
-		return 0, err
-	}
-	return n, rows.Err()
+	err = s.read(ctx, sql, args, &n, scanCount)
+	return n, err
 }
 
 // writeAnd writes a list of predicates joined by AND, without the outer
@@ -831,4 +825,16 @@ func (s *SelectBuilder) AsSubquery(alias string) drops.Expression {
 	// context filters — the FROM clause of a report is exactly where
 	// that goes unnoticed. See opExpr.
 	return &opExpr{parts: []string{"(", ")"}, operands: []drops.Expression{s}, alias: alias}
+}
+
+// scanCount reads the single number a count returns.
+func scanCount(rows drops.Rows, dest any) error {
+	defer rows.Close()
+	if !rows.Next() {
+		return rows.Err()
+	}
+	if err := rows.Scan(dest); err != nil {
+		return err
+	}
+	return rows.Err()
 }

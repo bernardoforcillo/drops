@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // FindBuilder composes a root SELECT and (optionally) eager-loads
@@ -31,6 +33,9 @@ type FindBuilder struct {
 	table *Table
 	sel   *SelectBuilder
 	withs []string
+
+	// rels holds the constraints WithRel put on a relation, by name.
+	rels map[string]*RelConfig
 
 	// strict / waived drive the strict-loading check in strict.go:
 	// whether an unloaded relation field refuses the query, and which
@@ -57,6 +62,87 @@ func (db *DB) Find(t *Table) *FindBuilder {
 func (f *FindBuilder) With(names ...string) *FindBuilder {
 	f.withs = append(f.withs, names...)
 	return f
+}
+
+// WithRel eager-loads one relation with constraints on the related rows:
+//
+//	db.Find(Authors).WithRel("posts", func(r *sqlite.RelConfig) {
+//	    r.Where(PostPublished.Eq(true)).OrderBy(PostCreated.Desc()).Limit(3)
+//	}).All(ctx, &authors)
+//
+// A nil fn is the same as With(name). Naming a relation twice adds to
+// its constraints.
+func (f *FindBuilder) WithRel(name string, fn func(*RelConfig)) *FindBuilder {
+	if !containsName(f.withs, name) {
+		f.withs = append(f.withs, name)
+	}
+	if fn == nil {
+		return f
+	}
+	cfg := f.rels[name]
+	if cfg == nil {
+		cfg = &RelConfig{}
+		if f.rels == nil {
+			f.rels = map[string]*RelConfig{}
+		}
+		f.rels[name] = cfg
+	}
+	fn(cfg)
+	return f
+}
+
+// RelConfig constrains one eager-loaded relation. See
+// [FindBuilder.WithRel].
+type RelConfig struct {
+	wheres   []drops.Expression
+	orderBys []drops.Expression
+	limit    int
+	offset   int
+	indexed  bool
+}
+
+// Where AND-s predicates into the relation's query. The related table's
+// own filters apply either way.
+func (c *RelConfig) Where(preds ...drops.Expression) *RelConfig {
+	c.wheres = append(c.wheres, dropNilPreds(preds)...)
+	return c
+}
+
+// OrderBy sorts each parent's related rows.
+func (c *RelConfig) OrderBy(exprs ...drops.Expression) *RelConfig {
+	c.orderBys = append(c.orderBys, exprs...)
+	return c
+}
+
+// Limit caps the related rows attached to EACH parent: the first n in
+// the configured order, or in primary key order when there is none. It
+// applies to HasMany and ManyToMany, and n <= 0 removes it.
+//
+// For HasMany there are two queries. With [RelConfig.Indexed], each
+// parent's rows are read from the index and the read stops at n. Without
+// it every related row is read and numbered with ROW_NUMBER(), which
+// needs SQLite 3.25: that returns fewer rows, not faster ones.
+//
+// A ManyToMany edge is capped after its rows are read, because only the
+// junction says which parent a row belongs to.
+func (c *RelConfig) Limit(n int) *RelConfig { c.limit = n; return c }
+
+// Offset skips the first n related rows of each parent. It needs Limit.
+func (c *RelConfig) Offset(n int) *RelConfig { c.offset = max(n, 0); return c }
+
+// Indexed says that the database has an index starting with the join key
+// of the related table, for [RelConfig.Limit] to use. Ending it with the
+// columns of the OrderBy makes the read shortest. Without such an index
+// the table is scanned once per parent.
+//
+// drops has no way to see an index on SQLite, so nothing is assumed. Do
+// not use it on Cloudflare D1, which limits how many SELECTs a compound
+// statement may have to fewer than a page of parents.
+func (c *RelConfig) Indexed() *RelConfig { c.indexed = true; return c }
+
+// constrain applies the filter and order to a query over the target.
+func (c *RelConfig) constrain(sel *SelectBuilder) *SelectBuilder {
+	return sel.Where(c.wheres...).OrderBy(c.orderBys...)
 }
 
 // Where appends predicates joined by AND to the root query.
@@ -230,11 +316,19 @@ func (f *FindBuilder) loadSimple(
 
 	childSliceType := reflect.SliceOf(childStructType)
 	childSlice := reflect.New(childSliceType).Elem()
-	childQuery := f.db.Select(colExprs(rel.Target)...).
-		From(rel.Target).
-		Where(inPredicate(targetKeyCol, rowKeys))
-	if err := childQuery.All(ctx, childSlice.Addr().Interface()); err != nil {
-		return err
+	cfg := f.relConfig(rel.Name)
+	if expectsSlice && cfg.limit > 0 {
+		err := f.loadPerParentLimited(ctx, rel.Target, targetKeyCol, rowKeys, cfg, childSlice.Addr().Interface())
+		if err != nil {
+			return err
+		}
+	} else {
+		childQuery := cfg.constrain(f.db.Select(colExprs(rel.Target)...).
+			From(rel.Target).
+			Where(inPredicate(targetKeyCol, rowKeys)))
+		if err := childQuery.All(ctx, childSlice.Addr().Interface()); err != nil {
+			return err
+		}
 	}
 
 	targetKeyField, ok := relationKeyField(childStructType, targetKeyCol)
@@ -401,18 +495,23 @@ func (f *FindBuilder) loadManyToMany(
 	// Step 2: target query.
 	childSliceType := reflect.SliceOf(childStructType)
 	childSlice := reflect.New(childSliceType).Elem()
-	targetQuery := f.db.Select(colExprs(rel.Target)...).
+	cfg := f.relConfig(rel.Name)
+	targetQuery := cfg.constrain(f.db.Select(colExprs(rel.Target)...).
 		From(rel.Target).
-		Where(inPredicate(rel.TargetKey, remoteKeys))
+		Where(inPredicate(rel.TargetKey, remoteKeys)))
 	if err := targetQuery.All(ctx, childSlice.Addr().Interface()); err != nil {
 		return err
 	}
 
+	// targetOrder is each row's position in the target query, which is
+	// the order a parent's rows take when the edge has an OrderBy.
 	targetByKey := map[any]reflect.Value{}
+	targetOrder := map[any]int{}
 	for i := 0; i < childSlice.Len(); i++ {
 		ch := childSlice.Index(i)
 		k := ch.FieldByIndex(targetKeyField).Interface()
 		targetByKey[k] = ch
+		targetOrder[k] = i
 	}
 
 	appendTarget := func(result, tv reflect.Value) reflect.Value {
@@ -428,15 +527,91 @@ func (f *FindBuilder) loadManyToMany(
 		parent := parentValue(parentSlice.Index(i), parentIsPtr)
 		k := parent.FieldByIndex(rowKeyField).Interface()
 		remotes := remoteByLocal[k]
+		if len(cfg.orderBys) > 0 {
+			sort.SliceStable(remotes, func(a, b int) bool {
+				return targetOrder[remotes[a]] < targetOrder[remotes[b]]
+			})
+		}
 		result := reflect.MakeSlice(relFieldType, 0, len(remotes))
 		for _, rk := range remotes {
 			if tv, ok := targetByKey[rk]; ok {
 				result = appendTarget(result, tv)
 			}
 		}
+		if cfg.limit > 0 {
+			from := min(cfg.offset, result.Len())
+			result = result.Slice(from, min(from+cfg.limit, result.Len()))
+		}
 		parent.FieldByIndex(relField).Set(result)
 	}
 	return nil
+}
+
+// relConfig returns the constraints on a relation, empty when it was
+// requested with With.
+func (f *FindBuilder) relConfig(name string) *RelConfig {
+	if c := f.rels[name]; c != nil {
+		return c
+	}
+	return &RelConfig{}
+}
+
+// loadPerParentLimited reads at most cfg.limit rows of target for each
+// key. The inner query is a SELECT builder resolved for ctx, so the
+// target's own filters decide which rows are counted towards the cap.
+func (f *FindBuilder) loadPerParentLimited(
+	ctx context.Context, target *Table, key *Column, keys []any, cfg *RelConfig, dest any,
+) error {
+	orderBys := cfg.orderBys
+	if len(orderBys) == 0 {
+		for _, c := range target.Columns() {
+			if c.IsPrimaryKey() {
+				orderBys = append(orderBys, c)
+			}
+		}
+		if len(orderBys) == 0 {
+			for _, c := range target.CompositePrimaryKey() {
+				orderBys = append(orderBys, c)
+			}
+		}
+		if len(orderBys) == 0 {
+			orderBys = []drops.Expression{key}
+		}
+	}
+	list := colExprs(target)
+	sel := f.db.Select().From(target)
+	current := &engine.CurrentKey{}
+	perKey := (cfg.indexed) && len(keys) <= engine.MaxUnionKeys && engine.DistinctKeys(keys)
+	if perKey {
+		sel.Where(&opExpr{parts: []string{"(", " = ", ")"}, operands: []drops.Expression{key, current}}).
+			OrderBy(orderBys...).Limit(int64(cfg.limit))
+		if cfg.offset > 0 {
+			sel.Offset(int64(cfg.offset))
+		}
+	} else {
+		// A node of this package rather than engine.RowNumber, so that a
+		// statement written in the ORDER BY is resolved for the request.
+		list = append(list, &opExpr{
+			parts:    []string{"ROW_NUMBER() OVER (PARTITION BY ", " ORDER BY ", ") AS _rn"},
+			operands: []drops.Expression{key, listOp("", ", ", "", orderBys)},
+		})
+		sel.Where(inPredicate(key, keys))
+	}
+	sel.columns = list
+	inner, err := sel.Where(cfg.wheres...).resolveCtx(ctx)
+	if err != nil {
+		return err
+	}
+	stmt := engine.PerKeyWindow(inner, cfg.offset, cfg.limit)
+	if perKey {
+		stmt = engine.PerKeyUnion(keys, current, inner)
+	}
+	sql, args := ToSQL(stmt)
+	rows, err := f.db.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	return drops.ScanAll(rows, dest)
 }
 
 // --- helpers ----------------------------------------------------------

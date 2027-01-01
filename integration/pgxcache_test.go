@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	osexec "os/exec"
@@ -137,8 +138,9 @@ func consumeCacheChanges(t *testing.T, ctx context.Context, db *pg.DB, slot, tab
 	go func() { done <- src.Run(runCtx) }()
 	defer func() {
 		cancel()
-		src.Stop()
-		<-done
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("WAL reader: %v", err)
+		}
 	}()
 	for applied := 0; applied < 2; {
 		n, err := pump.Step(ctx)

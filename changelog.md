@@ -8,6 +8,99 @@ once a 1.0 is cut.
 
 ## [Unreleased]
 
+### Added
+
+- `drops/engine`: the part of query generation that does not depend on
+  the database. It builds the keyset predicate (`Seek`), the
+  rows-per-parent queries (`PerKeyLateral`, `PerKeyWindow`), padded key
+  lists (`PadKeys`) and the expression nodes with their bracketing rule.
+  A dialect passes an `engine.Capabilities` saying what its planner can
+  do. All five SQL dialects use it, and so can one of your own. See
+  [the engine](docs/dialects.md#the-shared-engine).
+- `engine.ResultCache`, and `SelectBuilder.Cached` on all five SQL
+  dialects: any SELECT can be answered from a `cache.Cache` and
+  invalidated by topic. The entity caches are built on it. See
+  [caching](docs/caching.md#any-select-on-any-dialect).
+- `ResultCache.Stats` and `ResultCache.Observe`: hits, misses and backend
+  failures by table. `Entity.Cache` returns an entity's.
+- `mysql`, `sqlite`: `WithTopics` and `DependsOn` on entities, as on
+  PostgreSQL.
+- `mysql`, `sqlite`: `FindBuilder.WithRel` filters, sorts and caps an
+  eager-loaded relation per parent. `RelConfig.Indexed` says that an
+  index starts with the join key, which a fast cap needs.
+
+### Changed
+
+These change the SQL text and, for relation loads, the number of bound
+arguments a hook sees. The rows are the same.
+
+- Keyset pages no longer read every earlier page on PostgreSQL, SQLite
+  and DuckDB. The guard was a disjunction, which those planners apply as
+  a filter. It is now a row comparison, `(a, b) > ($1, $2)`, or carries a
+  range on the first key when directions are mixed. A first key that is
+  nullable with its NULLs still ahead keeps the old form: declare it
+  `NotNull()` if it is.
+- `pg`: a per-parent `Limit` on a relation runs once per parent with
+  `CROSS JOIN LATERAL` when the child table declares an index that starts
+  with the foreign key. Without one it keeps the `ROW_NUMBER()` window.
+- `pg`: `SelectBuilder.Count` drops an `ORDER BY` that has no `LIMIT`,
+  `OFFSET`, `DISTINCT ON` or `FOR UPDATE` beside it. PostgreSQL sorted
+  the whole result before counting it.
+- `pg`: `CountGte(1)`, `CountGt(0)`, `CountEq(0)` and their equivalents in
+  `WhereHas` render as `EXISTS` and `NOT EXISTS`.
+- `pg`: relation loads pad their key list to a power of two, so loads of
+  different sizes share a prepared statement.
+- The topic types moved to `drops/engine`. `pg.Topic`, `pg.TopicIndex`
+  and their constructors still work.
+- A cached query that declares no topics depends on the tables it reads,
+  and `WithCache` alone is enough for an entity's writes to drop it. It
+  used to live for the TTL, which `engine.TTLOnly` still gives. A cached
+  read and a write each cost one more trip to the cache.
+- Cached reads in a transaction go to the database, and nothing they read
+  is stored.
+- `mysql`, `sqlite`: `Create` and `Update` remove the cached row instead
+  of storing the struct that was sent.
+- Entries written by earlier releases are misses.
+- Rendering no longer renders a predicate once per level of nesting to
+  decide whether it needs brackets.
+
+### Fixed
+
+- Entity caches returned NULL for a nullable column holding `0`, `false`
+  or `""`. They also returned a row without the fields an entry written
+  for another struct, or by another release, did not have.
+- Entity caches could hold a row that was never committed, or keep the
+  old one after a commit when another request read it during the
+  transaction.
+- `mysql`, `sqlite`: a cached row survived `Patch`, `SoftDeleteByID` and
+  `Restore`, and could hold zeros for columns the server had filled in.
+- `pg`, `mysql`: a cached row survived `UpsertMany`. `pg`: `CreateMany` and
+  `UpsertMany` did not announce their topics.
+- A write to a nullable topic column did not invalidate the queries
+  scoped by it.
+- Two bound arguments whose type prints a redacted form shared a cache
+  key.
+- Callers waiting for the same cached read shared its rows, failed when
+  the first of them was cancelled, and blocked for good if it panicked.
+- `cache/memcached`: with a `KeyPrefix`, `GetMulti` returned keys with the
+  prefix on, so queries that declare topics were never answered from the
+  cache. Code that looked entries up by the prefixed key has to drop it.
+- `cache/memcached`: a key too long only with its prefix is refused with
+  `cache.ErrInvalidKey` instead of being sent.
+- On Memcached, invalidating a topic whose value had a space in it or was
+  very long failed, for the whole table.
+- `pg`: `EntityQuery.One` with a fast scanner sent the query without a
+  `LIMIT 1`.
+- `duckdb`: `And`, `Or` and `Not` bracket a caller's fragment.
+  `And(drops.Raw("a OR b"), guard)` rendered `a OR b AND guard`, and rows
+  matching `a` came back whatever the guard said.
+- `pg`: a relation load with a per-parent `Limit` brackets the caller's
+  `Where` fragments and scopes the statements inside them. A raw
+  `a OR b` could step around the tenant filter, and a subquery over a
+  scoped table was sent without its tenant.
+- `dropsgen -rows` writes `json.RawMessage` on Go 1.27. It wrote
+  `jsontext.Value`, which earlier toolchains do not have.
+
 ## [0.10.1] - 2026-12-30
 
 See the [upgrade guide](docs/README.md#upgrading-to-0101).

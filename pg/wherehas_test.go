@@ -229,6 +229,32 @@ func TestWhereHasCountBound(t *testing.T) {
 	}
 }
 
+// A bound that only asks whether there is a row at all is EXISTS, which
+// PostgreSQL plans as a semi-join and a count is not.
+func TestWhereHasExistenceBoundsAreExists(t *testing.T) {
+	s := mkHasSchema()
+	db := pg.New(&fakeDriver{})
+	some := hasSQL(t, db.Find(s.authors).WhereHas("books", nil))
+	none := hasSQL(t, db.Find(s.authors).WhereDoesntHave("books", nil))
+	for name, tc := range map[string]struct {
+		bound      func(*pg.RelQuery)
+		is, negate string
+	}{
+		"> 0":  {func(q *pg.RelQuery) { q.CountGt(0) }, some, none},
+		">= 1": {func(q *pg.RelQuery) { q.CountGte(1) }, some, none},
+		"= 0":  {func(q *pg.RelQuery) { q.CountEq(0) }, none, some},
+		"< 1":  {func(q *pg.RelQuery) { q.CountLt(1) }, none, some},
+		"<= 0": {func(q *pg.RelQuery) { q.CountLte(0) }, none, some},
+	} {
+		if got := hasSQL(t, db.Find(s.authors).WhereHas("books", tc.bound)); got != tc.is {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, tc.is)
+		}
+		if got := hasSQL(t, db.Find(s.authors).WhereDoesntHave("books", tc.bound)); got != tc.negate {
+			t.Errorf("not %s:\n got %s\nwant %s", name, got, tc.negate)
+		}
+	}
+}
+
 // "Does not have three or more" is "has fewer than three": the negation
 // folds into the operator rather than wrapping the comparison in NOT.
 func TestWhereDoesntHaveWithCountFoldsIntoTheOperator(t *testing.T) {

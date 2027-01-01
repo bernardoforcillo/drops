@@ -15,8 +15,15 @@ PostgreSQL logical replication and adds one dependency,
 
 ```sh
 go get github.com/bernardoforcillo/drops@v0.10.1
-go get github.com/bernardoforcillo/drops/pgxdriver@v0.10.1
 ```
+
+Install only the optional modules your application imports.
+
+| Module | Minimum Go | Install |
+|---|---|---|
+| [Native PostgreSQL](getting-started.md) | 1.25 | `go get github.com/bernardoforcillo/drops/pgxdriver@v0.10.1` |
+| [Go Cloud](events-storage.md) | 1.26 | `go get github.com/bernardoforcillo/drops/adapters/gocloud@v0.10.1` |
+| [Iceberg](../adapters/iceberg/README.md) | 1.26.3 | `go get github.com/bernardoforcillo/drops/adapters/iceberg@v0.10.1` |
 
 To mirror tables from the write-ahead log, see [streaming](cdc.md#streaming).
 
@@ -88,6 +95,9 @@ previous run skipped keys at or below zero.
 | [Choosing a dialect](dialects.md) | What each of the six backends gives you, and what it does not. Read this before porting a schema. |
 | [Running on Cloudflare](cloudflare.md) | D1, Vectorize, Workers AI, Workers KV, R2, Queues and Hyperdrive — which of them is a database, what each one takes away, and the session that makes read replication safe. |
 | [Vector search](vector-search.md) | One query vocabulary over pgvector, ClickHouse and Qdrant. |
+| [OLAP in Go](../olap/README.md) | Join typed streams, rank groups, choose a memory budget and measure disk spill. |
+| [Iceberg scans](../adapters/iceberg/README.md) | Read a snapshot, project Arrow columns and join them with SQL rows. |
+| [Shared SQL engine](dialects.md#the-shared-engine) | Keyset pagination, per-parent limits and dialect capabilities. |
 | [OLTP → OLAP → vector](mirror.md) | Keeping one table mirrored across all three, without three schema declarations. |
 | [Change data capture](cdc.md) | Reading the write-ahead log instead of asking every writer to write twice — and the slot that fills your disk if you look away. |
 | [Tenancy](tenancy.md) | The predicate that cannot be forgotten: where it is declared, which clause it lands in, and the four things the test suite enforces about it. |

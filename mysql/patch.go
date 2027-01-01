@@ -164,7 +164,8 @@ func (e *Entity[T]) PatchKey(db *DB, ctx context.Context, key []any, ops ...Patc
 		return nil, err
 	}
 	upd := db.Update(e.table).Set(ops...).Where(pred)
-	return upd.Exec(ctx)
+	res, err := upd.Exec(ctx)
+	return e.written(db, ctx, key, res, err)
 }
 
 // ownsColumn reports whether c is one of the entity's table's own

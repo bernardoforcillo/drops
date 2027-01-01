@@ -123,7 +123,7 @@ func (c *Cache) Get(ctx context.Context, key string) (_ []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	v, ok := m[c.prefixed(key)]
+	v, ok := m[key]
 	if !ok {
 		return nil, cache.ErrNotFound
 	}
@@ -172,7 +172,7 @@ func (c *Cache) Delete(ctx context.Context, keys ...string) (n int, err error) {
 		return 0, err
 	}
 	for _, k := range keys {
-		if err := validateKey(k); err != nil {
+		if err := c.validateKey(k); err != nil {
 			return n, err
 		}
 	}
@@ -214,7 +214,7 @@ func (c *Cache) Exists(ctx context.Context, key string) (_ bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	_, ok := m[c.prefixed(key)]
+	_, ok := m[key]
 	return ok, nil
 }
 
@@ -290,8 +290,8 @@ func (c *Cache) Ping(ctx context.Context) (err error) {
 }
 
 // GetMulti fetches many keys in a single get command. Missing keys are
-// absent from the result. Keys in the returned map carry the KeyPrefix
-// (they are the wire keys), consistent with how a batched get echoes them.
+// absent from the result, which is keyed as the caller spelled them,
+// without the KeyPrefix.
 func (c *Cache) GetMulti(ctx context.Context, keys ...string) (_ map[string][]byte, err error) {
 	start := time.Now()
 	defer c.emit(ctx, "cache.mget", start, &err)
@@ -300,7 +300,7 @@ func (c *Cache) GetMulti(ctx context.Context, keys ...string) (_ map[string][]by
 		return nil, err
 	}
 	for _, k := range keys {
-		if err := validateKey(k); err != nil {
+		if err := c.validateKey(k); err != nil {
 			return nil, err
 		}
 	}
@@ -317,7 +317,7 @@ func (c *Cache) SetMulti(ctx context.Context, items map[string][]byte, ttl time.
 		return err
 	}
 	for k := range items {
-		if err := validateKey(k); err != nil {
+		if err := c.validateKey(k); err != nil {
 			return err
 		}
 	}
@@ -366,7 +366,7 @@ func (c *Cache) Close() error {
 // --- get pipeline -----------------------------------------------------
 
 // getMulti runs one `get k1 k2 ...` and parses the VALUE/END stream. The
-// returned map is keyed by wire key (prefix included).
+// returned map is keyed without the prefix.
 func (c *Cache) getMulti(ctx context.Context, keys []string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	if len(keys) == 0 {
@@ -410,7 +410,7 @@ func (c *Cache) getMulti(ctx context.Context, keys []string) (map[string][]byte,
 			if err := cn.readFull(data); err != nil {
 				return err
 			}
-			out[parts[1]] = data[:n]
+			out[strings.TrimPrefix(parts[1], c.opts.KeyPrefix)] = data[:n]
 		}
 	})
 	if err != nil {
@@ -552,7 +552,7 @@ func (c *Cache) guard(key string) error {
 	if err := c.notClosed(); err != nil {
 		return err
 	}
-	return validateKey(key)
+	return c.validateKey(key)
 }
 
 func (c *Cache) notClosed() error {
@@ -581,11 +581,12 @@ func (c *Cache) emit(ctx context.Context, kind string, start time.Time, errp *er
 
 // validateKey enforces Memcached's key rules: non-empty, ≤ 250 bytes, no
 // spaces or control characters (which would corrupt the text protocol).
-// The prefix is validated implicitly by callers building the full key.
-func validateKey(key string) error {
+// They apply to what is sent, so the prefix counts.
+func (c *Cache) validateKey(key string) error {
 	if key == "" {
 		return fmt.Errorf("%w: empty", cache.ErrInvalidKey)
 	}
+	key = c.prefixed(key)
 	if len(key) > 250 {
 		return fmt.Errorf("%w: longer than 250 bytes", cache.ErrInvalidKey)
 	}

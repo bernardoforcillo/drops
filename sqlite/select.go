@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // SelectBuilder builds a SELECT statement. Create one via DB.Select.
@@ -41,6 +42,12 @@ type SelectBuilder struct {
 	// resolved marks the copy resolveCtx produced, so a statement
 	// nested in another is not resolved twice.
 	resolved bool
+
+	// results, topics and topicIndex are what Cached asked for, or the
+	// entity this query belongs to. See cache.go.
+	results    *engine.ResultCache
+	topics     []engine.Topic
+	topicIndex *engine.TopicIndex
 }
 
 // Unscoped opts out of every global filter on the FROM table — named
@@ -388,11 +395,7 @@ func (s *SelectBuilder) All(ctx context.Context, dest any) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	return drops.ScanAll(rows, dest)
+	return s.read(ctx, sql, args, dest, drops.ScanAll)
 }
 
 // One executes the query and scans the first row into dest (pointer to
@@ -402,15 +405,9 @@ func (s *SelectBuilder) One(ctx context.Context, dest any) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return err
+	err = s.read(ctx, sql, args, dest, drops.ScanOne)
+	if errors.Is(err, drops.ErrNoRows) {
+		return ErrNoRows
 	}
-	if err := drops.ScanOne(rows, dest); err != nil {
-		if errors.Is(err, drops.ErrNoRows) {
-			return ErrNoRows
-		}
-		return err
-	}
-	return nil
+	return err
 }

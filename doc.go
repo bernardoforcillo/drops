@@ -15,10 +15,19 @@
 // the answer to "the email is taken" that cannot be established in
 // application code without a race.
 //
-// [All] and [One] give an ad-hoc query the typing an entity query gets
-// for free: they are generic over [RowSource], the Rows method every
-// dialect's SELECT builder already has, so a join or an aggregate
-// scans into a type named at the call site.
+// [All], [One] and [Each] scan a [RowSource] into a type chosen at the
+// call site. Use [All] for a slice, [One] for the first row and [Each]
+// to visit rows as they arrive. A SELECT builder or an Iceberg scan can
+// supply the cursor. Each closes it when the visitor returns an error.
+//
+// [github.com/bernardoforcillo/drops/olap] joins and aggregates typed
+// streams in Go. Use FromRows for a RowSource and FromSlice for Go
+// values. A plan can share a memory budget across joins and aggregation
+// and spill to temporary files.
+//
+// [github.com/bernardoforcillo/drops/engine] provides shared SQL
+// generation and result caching. SelectBuilder.Cached applies to the
+// builder's materializing methods. The Rows cursor executes the query.
 //
 // [Multi] is a transaction written down as a value: an ordered list of
 // named steps run inside one transaction. When a step fails, the
@@ -62,6 +71,15 @@
 //     columns (Array, Nullable, LowCardinality, Decimal, DateTime64, Tuple,
 //     Map, Enum8/16), full SELECT (PREWHERE, FINAL, SAMPLE, ASOF JOIN,
 //     SETTINGS), batch INSERT, and the analytics-aggregate library.
+//
+//   - [github.com/bernardoforcillo/drops/duckdb] — DuckDB. In-process
+//     analytics, nested types, schema inspection and transactional DDL.
+//
+//   - [github.com/bernardoforcillo/drops/mysql] — MySQL and MariaDB.
+//     Typed queries, entities, relation loading and migrations.
+//
+//   - [github.com/bernardoforcillo/drops/sqlite] — SQLite and Cloudflare D1.
+//     Typed queries, entities, relations and schema changes.
 //
 //   - [github.com/bernardoforcillo/drops/qdrant] — Qdrant vector database.
 //     Stdlib-only HTTP client: collection management, upsert/delete/retrieve,
@@ -123,12 +141,20 @@
 //     interface (Get / Set / Delete / Exists / TTL / Ping / Close) plus a
 //     MultiCache batch extension and sentinel errors.
 //
-//   - [github.com/bernardoforcillo/drops/cache/memory] — in-process LRU
+//   - [github.com/bernardoforcillo/drops/cache/memory] — in-process FIFO
 //     cache with TTL and an optional janitor goroutine. Zero deps; ideal
 //     for tests and the local tier of a two-level cache.
 //
 //   - [github.com/bernardoforcillo/drops/cache/redis] — Redis backend with
 //     a minimal RESP2 client and a bounded connection pool. Zero deps.
+//
+//   - [github.com/bernardoforcillo/drops/cache/memcached] — Memcached.
+//
+//   - [github.com/bernardoforcillo/drops/cache/objectstore] — file or bucket
+//     storage for cached results.
+//
+//   - [github.com/bernardoforcillo/drops/cache/tiered] — compose two caches
+//     and promote hits from the lower tier.
 //
 //   - [github.com/bernardoforcillo/drops/cache/cloudflarekv] — Cloudflare
 //     Workers KV. Eventually consistent, with a sixty-second floor on

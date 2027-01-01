@@ -205,6 +205,21 @@ func (c countBound) complement() countBound {
 	return c
 }
 
+// existence reports whether the bound only asks if there is a related
+// row at all: "at least one" (some) or "not one" (none). Those are the
+// two questions EXISTS answers on the first row it meets, and that
+// PostgreSQL can plan as a semi- or anti-join; written as a count they
+// read every related row of every parent, one parent at a time.
+func (c countBound) existence() (some, none bool) {
+	switch {
+	case c.op == ">" && c.n == 0, c.op == ">=" && c.n == 1, c.op == "<>" && c.n == 0:
+		return true, false
+	case c.op == "=" && c.n == 0, c.op == "<" && c.n == 1, c.op == "<=" && c.n == 0:
+		return false, true
+	}
+	return false, false
+}
+
 // admitsZero reports whether a parent with no related rows at all
 // satisfies the bound. It decides whether the self-referencing form can
 // be expressed as a grouped semi-join, which by construction only ever
@@ -405,6 +420,11 @@ func writeHas(b *drops.Builder, n *hasNode) {
 	if bound != nil && negate {
 		c := bound.complement()
 		bound, negate = &c, false
+	}
+	if bound != nil {
+		if some, none := bound.existence(); some || none {
+			bound, negate = nil, none
+		}
 	}
 
 	if !selfReferencing(rel) {

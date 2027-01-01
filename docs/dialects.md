@@ -23,8 +23,15 @@ difference, and [cloudflare.md](cloudflare.md) is the page for it.
 | Typed driver errors, retry | ✅ | sentinels only | ✅ | — | — | — |
 | Audit, tenancy, authz | ✅ | ✅ | ✅ | — | — | — |
 | Entity cache (`WithCache`) | ✅ | ✅ | ✅ | — | — | — |
+| [Cached SELECT](caching.md#any-select-on-any-dialect) (`Cached`) | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | [Result cache](caching.md#composing-a-cache-for-any-dialect) (`cache.LoadJSON`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| [OLAP in Go](../olap/README.md) | `FromRows` | `FromRows` | `FromRows` | `FromRows` | `FromRows` | `FromSlice` |
 | Vector search | ✅ pgvector | — | — | ✅ built-in | — | ✅ native |
+
+Use `olap.FromRows[T](query)` with a SELECT builder or an
+[Iceberg scan](../adapters/iceberg/README.md). For Qdrant, pass the
+returned hits to `olap.FromSlice(hits)` to aggregate that result set.
+The search limit still determines which hits reach the plan.
 
 ³ DuckDB has `Introspect`, `BuildSnapshot`, `Diff`, `Push` and
 `CheckDrift`, but no file-based migrations, and its `Diff` returns a
@@ -519,3 +526,50 @@ moving a query usually means swapping the import. Moving a *schema*
 means checking the type mapping, since the constructors are named for
 parity but the underlying types differ. The tables above are where the
 surprises are.
+
+## The shared engine
+
+`drops/engine` holds the query generation that is the same problem on
+every database. PostgreSQL, MySQL, SQLite, ClickHouse and DuckDB are
+built on it. It needs only a `drops.Dialect` for quoting and
+placeholders, so a dialect of your own can use it too.
+
+What differs between databases is what their planner can do with a form,
+and the dialect says so:
+
+| Dialect | `engine.Capabilities` | Keyset guard |
+|---|---|---|
+| PostgreSQL, SQLite | `RowSeek` | `(a, b) > (?, ?)` |
+| MySQL, MariaDB, ClickHouse | `DisjunctionSeek` | `a > ? OR (a = ? AND b > ?)` |
+| DuckDB, or an unknown planner | none | `a >= ? AND (a > ? OR (a = ? AND b > ?))` |
+
+```go
+guard := engine.Seek([]engine.SeekKey{
+    {Col: created, Value: last.Created, Desc: true},
+    {Col: id, Value: last.ID, Desc: true},
+}, engine.Capabilities{RowSeek: true})
+sql, args := drops.StringWithDialect(myDialect, guard)
+```
+
+`PerKeyLateral`, `PerKeyUnion` and `PerKeyWindow` cap rows per parent.
+Use the first two only when an index starts with the key. The latest 3 of
+2,000 children for each of 50 parents took, on one machine:
+
+| | No cap | `PerKeyWindow` | `PerKeyUnion`, indexed |
+|---|---|---|---|
+| MariaDB | 71 ms | 237 ms | 6 ms |
+| SQLite | 132 ms | 150 ms | 1.1 ms |
+
+On MySQL the index is found when it is declared with `AddIndex`. On
+SQLite, say so with `Indexed()`:
+
+```go
+db.Find(Authors).WithRel("posts", func(r *sqlite.RelConfig) {
+    r.OrderBy(PostID.Desc()).Limit(3).Indexed() // INDEX (author_id, id)
+})
+```
+
+`ResultCache` answers a statement from a `cache.Cache`. See
+[caching](caching.md#any-select-on-any-dialect). Nothing in the package resolves
+request-scoped filters: pass it statements your dialect has already
+scoped.

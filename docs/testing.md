@@ -1,6 +1,7 @@
 # Testing drops
 
-There are two suites, and the split is the point.
+Run the core suite from the repository root. Optional modules have
+their own `go.mod` and test commands.
 
 ## The unit suite
 
@@ -10,6 +11,44 @@ a test author wrote down.
 
 That is a real check and it catches a lot. It also has a blind spot,
 and the blind spot has a track record.
+
+### Fuzzing
+
+`go test ./...` checks the saved inputs for each fuzz target. To run
+the full fuzz matrix on a pull request, add the `run-fuzz` label before
+the next push. The label alone does not start a run. CI runs every
+target for 30 seconds in the root, PostgreSQL, MySQL, SQLite and
+ClickHouse packages. Pushes to `main` run this matrix automatically.
+
+To reproduce a run locally, list the targets and choose one by name.
+
+```sh
+go test ./pg -list '^Fuzz'
+go test ./pg -run '^FuzzPgQuoteIdent$' -fuzz '^FuzzPgQuoteIdent$' -fuzztime=30s
+```
+
+To test another target, replace `FuzzPgQuoteIdent` in both flags.
+On failure, download
+the `fuzz-crashers-*` artifact and restore its `testdata/fuzz` files
+under the corresponding packages. Run the package tests to replay
+the saved input.
+
+### OLAP and Iceberg
+
+Run these commands from the repository root.
+
+```sh
+go test ./olap
+go test -C adapters/iceberg ./...
+```
+
+The [OLAP suite](../olap/README.md#benchmark) checks ordered results
+across worker counts and compares in-memory execution with disk spill.
+The [Iceberg suite](../adapters/iceberg/README.md) needs Go 1.26.3 or
+later and creates a local catalog. To include the PostgreSQL join, set
+`DROPS_PG_DSN` to a test database that permits temporary tables and run
+`go test -C adapters/iceberg -v -run '^TestPostgresIcebergRevenue$' .`.
+Without the DSN the test skips.
 
 ## Why the integration suite exists
 
@@ -71,6 +110,8 @@ DROPS_PG_DSN='postgres://drops:drops@localhost:5433/drops?sslmode=disable' \
 DROPS_MYSQL_DSN='drops:drops@tcp(localhost:3307)/drops?parseTime=true' \
 DROPS_CLICKHOUSE_DSN='clickhouse://localhost:9001/default' \
 DROPS_QDRANT_URL='http://localhost:6334' \
+DROPS_REDIS_ADDR='localhost:6380' \
+DROPS_MEMCACHED_ADDR='localhost:11212' \
 go test -C integration ./...
 ```
 

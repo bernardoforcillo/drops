@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // SelectBuilder composes a SELECT statement.
@@ -49,6 +50,12 @@ type SelectBuilder struct {
 	// resolved marks the copy resolveCtx produced, so a statement
 	// nested in another is not resolved twice.
 	resolved bool
+
+	// results, topics and topicIndex are what Cached asked for, or the
+	// entity this query belongs to. See cache.go.
+	results    *engine.ResultCache
+	topics     []engine.Topic
+	topicIndex *engine.TopicIndex
 }
 
 type joinKind string
@@ -561,20 +568,20 @@ func (s *SelectBuilder) Rows(ctx context.Context) (drops.Rows, error) {
 
 // All scans every row into dest, a pointer to a slice of structs.
 func (s *SelectBuilder) All(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
+	sql, args, err := s.ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	return drops.ScanAll(rows, dest)
+	return s.read(ctx, sql, args, dest, drops.ScanAll)
 }
 
 // One scans the first row into dest, returning ErrNoRows when empty.
 func (s *SelectBuilder) One(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
+	sql, args, err := s.ToSQLCtx(ctx)
 	if err != nil {
 		return err
 	}
-	return drops.ScanOne(rows, dest)
+	return s.read(ctx, sql, args, dest, drops.ScanOne)
 }
 
 // AsSubquery returns a parenthesised, aliased form for use inside

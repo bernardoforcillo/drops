@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // Keyset (cursor) pagination — the only correct way to page through
@@ -70,7 +71,7 @@ type OrderKey struct {
 	//
 	// The keyset guard is built against whatever this says, so a
 	// nullable key column paginates correctly either way; see
-	// [keysetStrict]. Set it explicitly when the ORDER BY is also
+	// [keysetKey]. Set it explicitly when the ORDER BY is also
 	// written by hand somewhere, so the two cannot drift apart.
 	Nulls NullsOrdering
 }
@@ -110,7 +111,7 @@ func NewCursorSpec(keys ...OrderKey) CursorSpec {
 // A nil — or a nil pointer, which is how a nullable column arrives in
 // Go — is a value like any other here: the row it came from has a
 // place in the ORDER BY, so it has to be usable as a page boundary.
-// See [keysetStrict] for the comparison it produces.
+// See [keysetKey] for the comparison it produces.
 func EncodeCursor(spec CursorSpec, values ...any) (Cursor, error) {
 	if len(values) != len(spec.Keys) {
 		return "", fmt.Errorf("drops/pg: EncodeCursor: %d values for %d keys", len(values), len(spec.Keys))
@@ -387,62 +388,29 @@ func orderKeyExpr(k OrderKey) drops.Expression {
 	})
 }
 
-// keysetWhere produces the row-wise expansion of the lexicographic
-// "(k1, k2, ..., kn) > (v1, v2, ..., vn)" comparison:
+// seekCaps is what the engine may assume of this planner.
 //
-//	   (k1 > v1)
-//	OR (k1 = v1 AND k2 > v2)
-//	OR (k1 = v1 AND k2 = v2 AND k3 > v3)
-//	...
-//
-// The strict comparator on the i-th key flips per OrderKey.Desc and
-// per forward / backward paging direction. Both it and the equality on
-// the leading keys are NULL-aware: a cursor value of NULL compared
-// with = or > yields NULL rather than true, so a plain comparison
-// would drop the very row the walk is standing on and every row after
-// it — an empty page that reads exactly like the end of the result
-// set, on every page from then on.
+// PostgreSQL positions a btree scan on a row comparison, and does not
+// on a disjunction.
+var seekCaps = engine.Capabilities{RowSeek: true}
+
+// keysetWhere builds the predicate "strictly past the cursor". The form
+// it takes is [engine.Seek]'s to choose; what is decided here is what
+// each key means on this database, in [keysetKey].
 func keysetWhere(spec CursorSpec, values []any, forward bool) drops.Expression {
-	ors := make([]drops.Expression, 0, len(spec.Keys))
-	for i := range spec.Keys {
-		strict := keysetStrict(spec.Keys[i], values[i], forward)
-		if strict == nil {
-			// Nothing sorts past this key's value in this direction.
-			// The disjunct is absent rather than false, and the later
-			// keys still contribute theirs.
-			continue
-		}
-		ands := make([]drops.Expression, 0, i+1)
-		for j := 0; j < i; j++ {
-			ands = append(ands, keysetEq(spec.Keys[j], values[j]))
-		}
-		ands = append(ands, strict)
-		if len(ands) == 1 {
-			ors = append(ors, ands[0])
-		} else {
-			ors = append(ors, And(ands...))
-		}
+	keys := make([]engine.SeekKey, len(spec.Keys))
+	for i, k := range spec.Keys {
+		keys[i] = keysetKey(k, values[i], forward)
 	}
-	if len(ors) == 1 {
-		return ors[0]
+	if guard := engine.Seek(keys, seekCaps); guard != nil {
+		return guard
 	}
 	// Or() of nothing renders FALSE, which is the right answer: the
 	// cursor is sitting on the last row the ordering can reach.
-	return Or(ors...)
+	return Or()
 }
 
-// keysetEq is the equality term for a leading key. NULL = NULL is
-// NULL, so a NULL cursor value has to be matched with IS NULL.
-func keysetEq(k OrderKey, v any) drops.Expression {
-	c := k.Col.col()
-	if v == nil {
-		return IsNull(c)
-	}
-	return Eq(c, v)
-}
-
-// keysetStrict is the "strictly past this value" term for one key, or
-// nil when nothing can be past it.
+// keysetKey restates one key in the direction of the walk.
 //
 // Unlike MySQL, PostgreSQL lets the ORDER BY say where the NULLs go,
 // so the guard is written against the placement the spec asks for —
@@ -462,32 +430,12 @@ func keysetEq(k OrderKey, v any) drops.Expression {
 // The IS NULL disjunct is emitted only for a column the schema
 // declares nullable: it is one more range for the planner to merge,
 // and on a NOT NULL column it can never match.
-func keysetStrict(k OrderKey, v any, forward bool) drops.Expression {
+func keysetKey(k OrderKey, v any, forward bool) engine.SeekKey {
 	c := k.Col.col()
-	asc := !k.Desc
-	first := nullsFirst(k)
-	if !forward {
-		asc = !asc
-		first = !first
+	return engine.SeekKey{
+		Col: c, Value: v, Desc: k.Desc == forward,
+		Nullable: c.IsNullable(), NullsFirst: nullsFirst(k) == forward,
 	}
-	if v == nil {
-		// Past a NULL lies everything else, but only when the NULLs
-		// come first in this direction.
-		if first {
-			return IsNotNull(c)
-		}
-		return nil
-	}
-	var strict drops.Expression
-	if asc {
-		strict = Gt(c, v)
-	} else {
-		strict = Lt(c, v)
-	}
-	if !first && c.IsNullable() {
-		return Or(strict, IsNull(c))
-	}
-	return strict
 }
 
 // nullsFirst resolves a key's NULL placement to a plain "do the NULLs

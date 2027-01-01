@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // Keyset pagination. OFFSET pagination makes the database read and
@@ -187,24 +188,16 @@ func (s *SelectBuilder) After(spec CursorSpec, c Cursor) *SelectBuilder {
 	return s.Where(keysetAfter(spec.keys, vals))
 }
 
-// keysetAfter renders the row-after predicate for keys of mixed
-// direction: (k1 > v1) OR (k1 = v1 AND k2 > v2) OR ..., with > turned
-// to < on a descending key.
+// keysetAfter renders the row-after predicate; see [engine.Seek].
 func keysetAfter(keys []OrderKey, vals []any) drops.Expression {
-	ors := make([]drops.Expression, len(keys))
+	// Nullable is left false because a cursor cannot hold a NULL. No
+	// capability is claimed, which gets the range on the first key that
+	// DuckDB can push into the scan and prune row groups with.
+	seek := make([]engine.SeekKey, len(keys))
 	for i, k := range keys {
-		ands := make([]drops.Expression, 0, i+1)
-		for j := 0; j < i; j++ {
-			ands = append(ands, Eq(keys[j].Col.col(), drops.Param{Value: vals[j]}))
-		}
-		op := ">"
-		if k.Desc {
-			op = "<"
-		}
-		ands = append(ands, binOp(k.Col.col(), op, drops.Param{Value: vals[i]}))
-		ors[i] = And(ands...)
+		seek[i] = engine.SeekKey{Col: k.Col.col(), Value: vals[i], Desc: k.Desc}
 	}
-	return Or(ors...)
+	return engine.Seek(seek, engine.Capabilities{})
 }
 
 // Page is one page of an entity query.

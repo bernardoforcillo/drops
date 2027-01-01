@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // SelectBuilder builds a SELECT. Create one with DB.Select, or with the
@@ -27,6 +28,10 @@ type SelectBuilder struct {
 	setOps   []setOp
 	scope    filterScope
 	err      error
+
+	// results, and topics are what Cached asked for.
+	results *engine.ResultCache
+	topics  []engine.Topic
 }
 
 type joinClause struct {
@@ -296,21 +301,27 @@ func (s *SelectBuilder) Rows(ctx context.Context) (drops.Rows, error) {
 // Scan runs the query and scans every row into dest, a pointer to a
 // slice of structs or scalars — see drops.ScanAll.
 func (s *SelectBuilder) Scan(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
-	if err != nil {
-		return err
+	if s.db == nil {
+		return ErrNoDB
 	}
-	return drops.ScanAll(rows, dest)
+	if s.err != nil {
+		return s.err
+	}
+	sql, args := s.ToSQL()
+	return s.read(ctx, sql, args, dest, drops.ScanAll)
 }
 
 // ScanOne runs the query and scans its first row into dest, returning
 // ErrNoRows when there is none.
 func (s *SelectBuilder) ScanOne(ctx context.Context, dest any) error {
-	rows, err := s.Rows(ctx)
-	if err != nil {
-		return err
+	if s.db == nil {
+		return ErrNoDB
 	}
-	return drops.ScanOne(rows, dest)
+	if s.err != nil {
+		return s.err
+	}
+	sql, args := s.ToSQL()
+	return s.read(ctx, sql, args, dest, drops.ScanOne)
 }
 
 // CTE is a named common table expression.

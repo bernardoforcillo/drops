@@ -150,6 +150,30 @@ func TestSelectCountWrapsOriginalAndReturnsScalar(t *testing.T) {
 	}
 }
 
+func TestSelectCountDropsAnOrderingThatCannotMatter(t *testing.T) {
+	var sql string
+	db := pg.New(&fakeDriver{handler: func(q string, _ []any) (drops.Rows, error) {
+		sql = q
+		return &fakeRows{cols: []string{"count"}, data: [][]any{{int64(1)}}}, nil
+	}})
+	q := db.Select(userID).From(users).OrderBy(userID.Asc())
+	if _, err := q.Count(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sql, "ORDER BY") {
+		t.Errorf("the count sorts for nothing: %s", sql)
+	}
+	if kept, _ := q.ToSQL(); !strings.Contains(kept, "ORDER BY") {
+		t.Errorf("Count changed the builder it was called on: %s", kept)
+	}
+	if _, err := q.Limit(10).Count(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sql, "ORDER BY") {
+		t.Errorf("a limited count lost the ordering: %s", sql)
+	}
+}
+
 func TestSelectCountOnEmptyResultReturnsZero(t *testing.T) {
 	fd := &fakeDriver{handler: func(string, []any) (drops.Rows, error) {
 		return &fakeRows{cols: []string{"count"}}, nil

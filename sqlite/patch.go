@@ -132,7 +132,8 @@ func (e *Entity[T]) PatchKey(db *DB, ctx context.Context, key []any, ops ...Patc
 	// inject the tenant and not the guard, so a patch — a write, and
 	// the one write in the package that never reads the row first —
 	// reached rows a guarded entity would not have shown the caller.
-	return db.Update(e.table).Set(ops...).Where(pred).Exec(ctx)
+	res, err := db.Update(e.table).Set(ops...).Where(pred).Exec(ctx)
+	return e.written(db, ctx, key, res, err)
 }
 
 // ownsColumn reports whether c is one of the entity's table's own

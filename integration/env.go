@@ -14,6 +14,8 @@ const (
 	EnvMySQL      = "DROPS_MYSQL_DSN"
 	EnvClickHouse = "DROPS_CLICKHOUSE_DSN"
 	EnvQdrant     = "DROPS_QDRANT_URL"
+	EnvRedis      = "DROPS_REDIS_ADDR"
+	EnvMemcached  = "DROPS_MEMCACHED_ADDR"
 
 	// EnvRequireAll turns a missing DSN from a skip into a failure.
 	// CI sets it. A silently skipped integration job is worse than no

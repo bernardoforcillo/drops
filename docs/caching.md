@@ -43,10 +43,12 @@ func resultsCache(dir string, shared storage.Store) (cache.Cache, error) {
 }
 ```
 
-For PostgreSQL, SQLite (including D1) and MySQL, pass the stack to
-WithCache. For any dialect, including DuckDB, ClickHouse and Qdrant,
-wrap a read with cache.LoadJSON. Pass nil to disable caching. This
-example uses an entity query with a JSON-compatible result.
+On every SQL dialect, pass the stack to engine.NewResultCache and add
+[Cached](#any-select-on-any-dialect) to a SELECT. On PostgreSQL, SQLite
+(including D1) and MySQL, entities take it with WithCache. For Qdrant, or
+for a result that is not one SELECT, wrap the read with cache.LoadJSON.
+Pass nil to disable caching. This example uses an entity query with a
+JSON-compatible result.
 
 ```go
 rows, err := cache.LoadJSON(ctx, stack, key, time.Hour, query.All)
@@ -60,12 +62,83 @@ remain visible on other instances until its TTL expires. Cache errors
 are returned to the caller. LoadJSON requires JSON round trips to
 preserve the result, including any numeric types.
 
+For a [typed OLAP plan](../olap/README.md), cache the final groups.
+The callback runs the join and aggregation on a miss.
+
+```go
+top, err := cache.LoadJSON(ctx, stack, key, time.Hour,
+    func(ctx context.Context) ([]olap.Group[string, int64], error) {
+        return plan.Run(ctx, sales)
+    })
+```
+
+For revenue by country, include the orders revision, customer snapshot
+ID, date range, tenant, access scope and ranking version in the key.
+When either source changes, use a new key or delete the old one.
+The TTL controls reuse of the result. The plan's spill files last
+only for the execution that created them.
+
 Object-store expiry is logical. Use a disposable directory with a size
 limit and configure a lifecycle rule for the bucket prefix. Keep cached
 results separate from the DuckDB database. Cloud Run's writable disk
 uses RAM and disappears with the instance. For small results start
 with RAM only. Add shared storage when repeated cold starts justify
 the extra operations. The snapshot cache in duckdbgcs is independent.
+
+## Any SELECT, on any dialect
+
+Choose the cache at the point where you consume the result. The builder's
+`Cached` methods cache materialized SQL results. `drops.All`, `drops.One`,
+`drops.Each` and `olap.FromRows` use the builder's `Rows` cursor and run
+the query each time. To reuse the final ranking across several sources,
+wrap `plan.Run` in `cache.LoadJSON` as shown above. Its key is independent
+of SQL topics. A backend error from `LoadJSON` reaches the caller.
+
+The cache is part of the query engine, so PostgreSQL, MySQL, SQLite,
+ClickHouse and DuckDB share one implementation:
+
+```go
+results := engine.NewResultCache(stack, time.Minute)
+
+err := db.Select().From(Orders).Where(OrderCustomer.Eq(id)).
+    Cached(results,
+        engine.UnscopedTopic("orders"),
+        engine.ValueTopic("orders", "customer_id", id)).
+    All(ctx, &orders)
+
+// After a write that did not go through an entity:
+err = results.InvalidateTable(ctx, "orders")
+```
+
+- It covers `All`, `One` and, where the builder has it, `Count`. On
+  DuckDB the methods are `Scan` and `ScanOne`.
+- [Topics](#topics) are optional. Without any, a result depends on every
+  table the statement reads, and a write to one of them drops it.
+  `engine.TTLOnly()` turns that off and saves a lookup.
+- The key is made from the statement the request sends, with its tenant
+  and other filters in it. Two tenants never share an entry.
+- Concurrent misses run one query, and every caller gets its own rows.
+- In a transaction, or with `FOR UPDATE` and the like, the query always
+  runs.
+- A result that could not be stored without losing part of it is not
+  stored: a field type with unexported state and no `MarshalBinary` is
+  the usual case. The query then runs every time.
+- Any `cache.Cache` works. The cached reads of every dialect are tested
+  on real Redis and Memcached servers, in memory, tiered, and on disk.
+- With `cache/tiered` and more than one process, set `L1TTL` to a few
+  seconds. An invalidation clears the shared tier and the local one, not
+  the local tier of other processes: they can serve the old result for
+  `L1TTL`, and without one until the entry's own TTL.
+- Workers KV propagates a write in about a minute, so topics are no
+  faster than that there.
+- The key does not know which database it ran on. When two databases
+  share a backend, give each a `results.Namespace("name")`.
+
+A cached result costs a key and a decode: about 30 µs for 50 rows from
+memory, where an indexed PostgreSQL query on the same machine took 145 µs.
+It pays off with slow queries and busy databases, not with fast lookups.
+
+## Entities
 
 A read-through cache on an entity is four lines:
 
@@ -76,9 +149,14 @@ var Docs = pg.NewAutoEntity[Doc]("docs").
 
 `Get` serves from the cache and dedupes concurrent misses through a
 single-flight group, so a thundering herd of "give me user 42"
-resolves to one query. `Update`, `Save` and `Delete` drop the entry.
-That part is easy, because a primary-key entry has exactly one thing
-that can invalidate it.
+resolves to one query. Every write through the entity that addresses a
+row by key drops the entry. That part is easy, because a primary-key
+entry has exactly one thing that can invalidate it.
+
+In a transaction, reads skip the cache and nothing is stored. Entries are
+dropped when the write runs and again when `InTx` commits, because
+another request may have cached the old row in between. With `Begin` only
+the first happens: repeat the invalidation after your `Commit`.
 
 Query results are the hard part, and until recently drops was honest
 about giving up on them:
@@ -185,16 +263,38 @@ If the backend cannot answer, the query is **not** served from cache
 and falls through to the database. Serving from a key whose freshness
 cannot be established is the one outcome worse than not caching.
 
-## Why the topics are declared, not derived
+## What a query depends on when it declares nothing
 
-drops could not read them off the query even if it wanted to. A
-`drops.Expression` is a closure that writes SQL, not a tree to walk, so
-between `Where` and the statement there is nothing to inspect.
+On every table it reads: joined, in a subquery, or in hand-written SQL.
+drops takes the names from the statement's text. That is always safe and
+never precise, so declare topics where writes to a busy table evict too
+much.
 
-The failure modes settle it anyway. A derivation that quietly missed a
-predicate would produce a cache that serves stale rows and reports
-nothing. A declaration that is too broad produces extra misses —
-visible in a hit rate, harmless in a result.
+Three things it cannot see:
+
+- **What a view or a database function reads.** Declare the topics of the
+  tables underneath.
+- **Table functions, files, comments and backslashes in a string.** The
+  result then lives for the TTL, and its events carry
+  `engine.ReasonTopicsUnknown`.
+- **Writes that announce nothing.** Entities with `WithCache` announce
+  theirs. Anything else
+  [owes the cache a call](#anything-that-bypasses-the-entity-layer-owes-the-cache-a-call).
+
+## Seeing what the cache does
+
+```go
+results.Stats()["orders"] // {Hits:950 Misses:40 Shared:10 Skipped:0 Failed:0}
+
+results.Observe(func(ctx context.Context, e engine.CacheEvent) {
+    cacheEvents.WithLabelValues(e.Table, e.Outcome.String()).Inc()
+})
+```
+
+A cache that fails does not fail the query, so this is the only place it
+shows. `Failed` on a write means that an entry may be stale until its
+TTL. `Skipped` means that the result cannot be cached, and `Reason` says
+why. On an entity, `Orders.Cache()` has the same two methods.
 
 ## Writes are precise in one direction only
 
@@ -203,10 +303,10 @@ touched:
 
 ```go
 // Create → InvalidateRow(nil, after) — precise.
-// Update / Save / Delete / Patch → InvalidateTable — the whole table.
+// Update / Save / Delete / Patch / bulk writes → InvalidateTable — the whole table.
 ```
 
-The reason is the same for each of the four: **drops does not read a
+For a bulk insert it is the cost of naming every row. For the others: **drops does not read a
 row before writing it**, so it knows what the row became and not what
 it was. An update that moves an order from customer 7 to customer 9
 changes the answer to both "orders of 7" and "orders of 9", and an

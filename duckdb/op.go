@@ -2,6 +2,7 @@ package duckdb
 
 import (
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // Operands. Every operator below takes `any` on each side: an
@@ -12,26 +13,17 @@ import (
 // almost always data.
 
 func operand(v any) drops.Expression {
-	switch e := v.(type) {
-	case drops.Expression:
-		return e
-	default:
-		return drops.Param{Value: v}
+	// A SELECT is parenthesised so it is a scalar subquery rather than
+	// a syntax error.
+	if sel, ok := v.(*SelectBuilder); ok {
+		return engine.List("(", "", ")", []drops.Expression{sel})
 	}
+	return engine.Operand(v)
 }
 
 // binOp renders (left op right).
 func binOp(left any, op string, right any) drops.Expression {
-	l, r := operand(left), operand(right)
-	return drops.ExprFunc(func(b *drops.Builder) {
-		b.WriteByte('(')
-		writeOperand(b, l)
-		b.WriteByte(' ')
-		b.WriteString(op)
-		b.WriteByte(' ')
-		writeOperand(b, r)
-		b.WriteByte(')')
-	})
+	return engine.Infix(operand(left), op, operand(right))
 }
 
 // writeOperand writes e, parenthesising a SELECT so it is a scalar
@@ -84,33 +76,11 @@ func RegexpMatches(s, pattern any) drops.Expression { return Func("regexp_matche
 
 // And joins predicates with AND. Nil predicates are dropped; none at
 // all renders TRUE.
-func And(preds ...drops.Expression) drops.Expression { return boolChain(" AND ", "TRUE", preds) }
+func And(preds ...drops.Expression) drops.Expression { return engine.And(preds...) }
 
 // Or joins predicates with OR. Nil predicates are dropped; none at all
 // renders FALSE.
-func Or(preds ...drops.Expression) drops.Expression { return boolChain(" OR ", "FALSE", preds) }
-
-func boolChain(sep, empty string, preds []drops.Expression) drops.Expression {
-	ps := dropNil(preds)
-	return drops.ExprFunc(func(b *drops.Builder) {
-		switch len(ps) {
-		case 0:
-			b.WriteString(empty)
-			return
-		case 1:
-			ps[0].WriteSQL(b)
-			return
-		}
-		b.WriteByte('(')
-		for i, p := range ps {
-			if i > 0 {
-				b.WriteString(sep)
-			}
-			p.WriteSQL(b)
-		}
-		b.WriteByte(')')
-	})
-}
+func Or(preds ...drops.Expression) drops.Expression { return engine.Or(preds...) }
 
 func dropNil(preds []drops.Expression) []drops.Expression {
 	out := make([]drops.Expression, 0, len(preds))
@@ -123,13 +93,7 @@ func dropNil(preds []drops.Expression) []drops.Expression {
 }
 
 // Not negates a predicate.
-func Not(p drops.Expression) drops.Expression {
-	return drops.ExprFunc(func(b *drops.Builder) {
-		b.WriteString("(NOT ")
-		p.WriteSQL(b)
-		b.WriteByte(')')
-	})
-}
+func Not(p drops.Expression) drops.Expression { return engine.Not(p) }
 
 // In renders left IN (...). The values may be bound values or
 // expressions; a single *SelectBuilder renders as IN (subquery). An
@@ -145,24 +109,11 @@ func In(left any, values ...any) drops.Expression { return inExpr(left, "IN", "F
 func NotIn(left any, values ...any) drops.Expression { return inExpr(left, "NOT IN", "TRUE", values) }
 
 func inExpr(left any, op, empty string, values []any) drops.Expression {
-	l := operand(left)
-	vs := make([]drops.Expression, len(values))
-	for i, v := range values {
-		vs[i] = operand(v)
+	if len(values) == 0 {
+		return drops.Raw(empty)
 	}
-	return drops.ExprFunc(func(b *drops.Builder) {
-		if len(vs) == 0 {
-			b.WriteString(empty)
-			return
-		}
-		b.WriteByte('(')
-		writeOperand(b, l)
-		b.WriteByte(' ')
-		b.WriteString(op)
-		b.WriteString(" (")
-		b.AppendList(", ", vs)
-		b.WriteString("))")
-	})
+	// The list brings its own brackets, so a SELECT in it needs none.
+	return engine.Infix(operand(left), op, engine.List("(", ", ", ")", engine.Operands(values)))
 }
 
 // IsNull and IsNotNull test an operand for NULL.
@@ -170,13 +121,7 @@ func IsNull(e any) drops.Expression    { return postfix(e, " IS NULL") }
 func IsNotNull(e any) drops.Expression { return postfix(e, " IS NOT NULL") }
 
 func postfix(v any, s string) drops.Expression {
-	e := operand(v)
-	return drops.ExprFunc(func(b *drops.Builder) {
-		b.WriteByte('(')
-		writeOperand(b, e)
-		b.WriteString(s)
-		b.WriteByte(')')
-	})
+	return engine.List("(", "", s+")", []drops.Expression{operand(v)})
 }
 
 // Between renders (left BETWEEN low AND high), inclusive at both ends.
@@ -186,18 +131,10 @@ func Between(left, low, high any) drops.Expression { return between(left, "BETWE
 func NotBetween(left, low, high any) drops.Expression { return between(left, "NOT BETWEEN", low, high) }
 
 func between(left any, op string, low, high any) drops.Expression {
-	l, lo, hi := operand(left), operand(low), operand(high)
-	return drops.ExprFunc(func(b *drops.Builder) {
-		b.WriteByte('(')
-		writeOperand(b, l)
-		b.WriteByte(' ')
-		b.WriteString(op)
-		b.WriteByte(' ')
-		writeOperand(b, lo)
-		b.WriteString(" AND ")
-		writeOperand(b, hi)
-		b.WriteByte(')')
-	})
+	return &engine.Node{
+		Parts:    []string{"(", " " + op + " ", " AND ", ")"},
+		Operands: []drops.Expression{operand(left), operand(low), operand(high)},
+	}
 }
 
 // Exists renders EXISTS (subquery).

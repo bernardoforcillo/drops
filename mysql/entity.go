@@ -43,6 +43,11 @@ type Entity[T any] struct {
 	guard Guard        // AuthorizeWith (authz.go)
 	cache *EntityCache // WithCache (cache.go)
 
+	// topics and topicCols are WithTopics: the index writes announce
+	// themselves on, and the columns they report values of.
+	topics    *TopicIndex
+	topicCols []string
+
 	// rowType is T with its pointers stripped — the type NewEntity
 	// mapped the columns against. It is held rather than recomputed
 	// because it is the key an entity's row-scope filters are
@@ -357,38 +362,14 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	// is also why a scoped entity does not read through the cache: the
 	// PK namespace has no room for the scope, so an entry written for
 	// one tenant would answer another's Get.
-	if e.cache != nil && !e.hasRowScope() {
-		return e.getCached(db, ctx, key, pred)
+	if c := e.cacheFor(db); c != nil && !e.hasRowScope() {
+		err := c.Load(ctx, e.table.Name(), e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+			return db.Select(e.selectCols()...).From(e.table).Where(pred).One(ctx, dest)
+		})
+		return out, err
 	}
 	err = db.Select(e.selectCols()...).From(e.table).Where(pred).One(ctx, &out)
 	return out, err
-}
-
-// getCached is the cache-aware implementation of Get. Concurrent misses
-// for the same key collapse to one database read via the single-flight
-// group.
-func (e *Entity[T]) getCached(db *DB, ctx context.Context, pkValues []any, pred drops.Expression) (T, error) {
-	var out T
-	key := e.pkKey(pkValues)
-	if hit, err := e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := e.cache.sf.do(key, func() (any, error) {
-		var t T
-		if hit, err := e.cache.readPK(ctx, key, &t); err == nil && hit {
-			return t, nil
-		}
-		sel := db.Select(e.selectCols()...).From(e.table).Where(pred)
-		if serr := sel.One(ctx, &t); serr != nil {
-			return nil, serr
-		}
-		_ = e.cache.writeKey(ctx, key, t)
-		return t, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.(T), nil
 }
 
 // Query begins a typed SELECT over the entity's table.
@@ -400,6 +381,9 @@ func (e *Entity[T]) Query(db *DB) *EntityQuery[T] {
 type EntityQuery[T any] struct {
 	e  *Entity[T]
 	sb *SelectBuilder
+
+	// deps are the topics declared with DependsOn.
+	deps []Topic
 }
 
 func (q *EntityQuery[T]) Where(preds ...drops.Expression) *EntityQuery[T] {
@@ -436,9 +420,7 @@ func (q *EntityQuery[T]) ToSQL() (string, []any) { return q.sb.ToSQL() }
 
 // All returns every matching row.
 func (q *EntityQuery[T]) All(ctx context.Context) ([]T, error) {
-	if q.e.cache != nil {
-		return q.allCached(ctx)
-	}
+	q.e.attachCache(q.sb, q.deps)
 	var out []T
 	if err := q.sb.All(ctx, &out); err != nil {
 		return nil, err
@@ -450,78 +432,10 @@ func (q *EntityQuery[T]) All(ctx context.Context) ([]T, error) {
 // the entity has a cache attached.
 func (q *EntityQuery[T]) One(ctx context.Context) (T, error) {
 	q.sb.Limit(1)
-	if q.e.cache != nil {
-		return q.oneCached(ctx)
-	}
+	q.e.attachCache(q.sb, q.deps)
 	var out T
 	err := q.sb.One(ctx, &out)
 	return out, err
-}
-
-// allCached and oneCached read the rendered query through the entity
-// cache. Both go through the single-flight group so a cold key under
-// concurrent load issues one query rather than one per caller — the
-// stampede protection the PK path already had.
-//
-// Unlike the PK path, these do NOT skip a scoped entity, and the reason
-// is the key: it is taken from the RESOLVED statement, so the tenant
-// that arrived as a context filter is already in it. Two tenants
-// running the same query get two keys. The PK namespace has no such
-// room, which is why hasRowScope keeps a scoped entity out of it.
-func (q *EntityQuery[T]) allCached(ctx context.Context) ([]T, error) {
-	sql, args, err := q.sb.ToSQLCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	key := queryKey(q.e.table.Name(), sql, args)
-	var out []T
-	if hit, err := q.e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := q.e.cache.sf.do(key, func() (any, error) {
-		var hits []T
-		if hit, rErr := q.e.cache.readPK(ctx, key, &hits); rErr == nil && hit {
-			return hits, nil
-		}
-		var rs []T
-		if qErr := q.sb.All(ctx, &rs); qErr != nil {
-			return rs, qErr
-		}
-		_ = q.e.cache.writeKey(ctx, key, rs)
-		return rs, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.([]T), nil
-}
-
-func (q *EntityQuery[T]) oneCached(ctx context.Context) (T, error) {
-	sql, args, err := q.sb.ToSQLCtx(ctx)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	key := queryKey(q.e.table.Name(), sql, args) + ":one"
-	var out T
-	if hit, err := q.e.cache.readPK(ctx, key, &out); err == nil && hit {
-		return out, nil
-	}
-	v, err := q.e.cache.sf.do(key, func() (any, error) {
-		var t T
-		if hit, rErr := q.e.cache.readPK(ctx, key, &t); rErr == nil && hit {
-			return t, nil
-		}
-		if qErr := q.sb.One(ctx, &t); qErr != nil {
-			return t, qErr
-		}
-		_ = q.e.cache.writeKey(ctx, key, t)
-		return t, nil
-	})
-	if err != nil {
-		return out, err
-	}
-	return v.(T), nil
 }
 
 // Create inserts r.
@@ -564,11 +478,10 @@ func (e *Entity[T]) Create(db *DB, ctx context.Context, r *T) error {
 		err = do(db)
 	}
 	if err == nil {
-		// Through refreshPK rather than straight into the cache: the
-		// PK namespace has no room for the scope, so a scoped entity
-		// must not put a row there — and deletes whatever is under the
-		// key instead. See refreshPK.
-		e.refreshPK(ctx, e.pkValuesOf(r), *r)
+		// The entry is removed rather than replaced: r is what was
+		// sent, and a column the server filled in is still zero in it.
+		e.invalidatePK(db, ctx, e.pkValuesOf(r))
+		e.invalidateCreated(db, ctx, r)
 	}
 	return err
 }
@@ -593,6 +506,9 @@ func (e *Entity[T]) CreateMany(db *DB, ctx context.Context, rows []T) (drops.Res
 		ins.Row(e.bindings(reflect.ValueOf(&rows[i]).Elem(), false)...)
 	}
 	res, err := ins.Exec(ctx)
+	if err == nil {
+		e.invalidateTopicsConservatively(db, ctx)
+	}
 	return res, e.FieldError(err)
 }
 
@@ -603,7 +519,8 @@ func (e *Entity[T]) CreateMany(db *DB, ctx context.Context, rows []T) (drops.Res
 // see [InsertBuilder.OnDuplicateKeyUpdate]. On a table whose only
 // unique index is the primary key the two readings coincide; on one
 // with a unique email they do not, and this will update the row that
-// already owns the address.
+// already owns the address. The cached entry of that row is then left
+// standing, since its key is not in rows: give a cached entity a TTL.
 func (e *Entity[T]) UpsertMany(db *DB, ctx context.Context, rows []T) (drops.Result, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -620,6 +537,9 @@ func (e *Entity[T]) UpsertMany(db *DB, ctx context.Context, rows []T) (drops.Res
 		ins.Row(e.bindings(reflect.ValueOf(&rows[i]).Elem(), false)...)
 	}
 	res, err := ins.OnDuplicateKeyUpdateAll().Exec(ctx)
+	if err == nil {
+		e.invalidateRows(db, ctx, rows)
+	}
 	return res, e.FieldError(err)
 }
 
@@ -658,7 +578,10 @@ func (e *Entity[T]) Update(db *DB, ctx context.Context, r *T) error {
 		err = do(db)
 	}
 	if err == nil {
-		e.refreshPK(ctx, pkVals, *r)
+		// Removed rather than replaced: the UPDATE may have matched no
+		// row, and then r describes one that does not exist.
+		e.invalidatePK(db, ctx, pkVals)
+		e.invalidateTopicsConservatively(db, ctx)
 	}
 	return err
 }
@@ -693,7 +616,8 @@ func (e *Entity[T]) Delete(db *DB, ctx context.Context, key ...any) (drops.Resul
 		err = do(db)
 	}
 	if err == nil {
-		e.invalidatePK(ctx, key)
+		e.invalidatePK(db, ctx, key)
+		e.invalidateTopicsConservatively(db, ctx)
 	}
 	return res, err
 }

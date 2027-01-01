@@ -272,9 +272,23 @@ func TestMultiAndPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keys come back prefixed (wire keys).
-	if string(got["app:a"]) != "1" || string(got["app:b"]) != "2" || len(got) != 2 {
+	// The caller's keys, not the wire's: cache.MultiCache promises it.
+	if string(got["a"]) != "1" || string(got["b"]) != "2" || len(got) != 2 {
 		t.Errorf("GetMulti wrong: %v", got)
+	}
+}
+
+// The limit is on what is sent. A key that only passes without its
+// prefix is refused by the server, mid-conversation.
+func TestThePrefixCountsTowardsTheKeyLimit(t *testing.T) {
+	s := newFakeServer(t)
+	c, _ := memcached.New(memcached.Options{Addr: s.addr(), KeyPrefix: strings.Repeat("p", 100)})
+	defer c.Close()
+	if err := c.Set(context.Background(), strings.Repeat("k", 151), nil, 0); !errors.Is(err, cache.ErrInvalidKey) {
+		t.Errorf("251 bytes with the prefix: got %v, want ErrInvalidKey", err)
+	}
+	if err := c.Set(context.Background(), strings.Repeat("k", 150), []byte("v"), 0); err != nil {
+		t.Errorf("250 bytes with the prefix: %v", err)
 	}
 }
 

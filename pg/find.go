@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // FindBuilder composes a SELECT and (optionally) eager-loads relations
@@ -124,7 +125,10 @@ func (c *RelConfig) OrderBy(exprs ...drops.Expression) *RelConfig {
 }
 
 // Limit caps the number of related rows attached PER PARENT.
-// Implemented via a ROW_NUMBER() window over the join key:
+// When the child table declares an index that starts with the join key,
+// the child query runs once per parent and stops at the limit
+// (CROSS JOIN LATERAL). Otherwise it is a ROW_NUMBER() window over the
+// join key:
 //
 //	SELECT * FROM (
 //	  SELECT *, ROW_NUMBER() OVER (PARTITION BY <fk> ORDER BY <orderBy>) AS _rn
@@ -555,8 +559,7 @@ func (f *FindBuilder) loadRelation(
 	childSlice := reflect.New(childSliceType).Elem()
 
 	// Per-parent LIMIT/OFFSET (HasMany / MorphMany) rewrites the
-	// child query via a ROW_NUMBER() window so each parent gets
-	// at most node.limit children — drizzle's
+	// child query so each parent gets at most node.limit children — drizzle's
 	// "with: { posts: { limit: N } }" shape.
 	if expectsSlice && node.limit > 0 {
 		sql, args, err := f.buildPerParentLimitedSQL(ctx, rel, targetKeyCol, rowKeys, node)
@@ -571,7 +574,7 @@ func (f *FindBuilder) loadRelation(
 			return none, nil, err
 		}
 	} else {
-		childQuery := f.db.Select().From(rel.To).Where(In(targetKeyCol, rowKeys...))
+		childQuery := f.db.Select().From(rel.To).Where(In(targetKeyCol, padInKeys(rowKeys)...))
 		if node.unscoped {
 			childQuery.Unscoped()
 		}
@@ -697,7 +700,7 @@ func (f *FindBuilder) loadManyToMany(
 	// cursor, including panics and the targetKeyField lookup below.
 	junction := f.db.Select(rel.ThroughFK1, rel.ThroughFK2).
 		From(rel.Through).
-		Where(In(rel.ThroughFK1, rowKeys...))
+		Where(In(rel.ThroughFK1, padInKeys(rowKeys)...))
 	if node.unscoped {
 		// The junction is half of this edge: widening the edge and
 		// leaving the join table scoped would return the children the
@@ -751,7 +754,7 @@ func (f *FindBuilder) loadManyToMany(
 	}
 
 	// Step 2: target query, narrowed/sorted by the node's constraints.
-	targetQuery := f.db.Select().From(rel.To).Where(In(rel.ChildKey, remoteKeys...))
+	targetQuery := f.db.Select().From(rel.To).Where(In(rel.ChildKey, padInKeys(remoteKeys)...))
 	if node.unscoped {
 		targetQuery.Unscoped()
 	}
@@ -947,106 +950,157 @@ func coerceSlice(src reflect.Value, dstType reflect.Type) reflect.Value {
 	return out
 }
 
-// buildPerParentLimitedSQL renders the window-function rewrite used
-// when a relation has node.limit > 0. The query has shape:
+// buildPerParentLimitedSQL renders the child query of a relation with
+// node.limit > 0: each parent's slice gets at most limit children,
+// skipping the first offset. Mirrors drizzle's
+// "with: { posts: { limit } }" semantics.
 //
-//	SELECT * FROM (
-//	  SELECT <cols>, ROW_NUMBER() OVER (
-//	    PARTITION BY <fk> ORDER BY <orderBy or fallback>
-//	  ) AS _rn
-//	  FROM <child>
-//	  WHERE <fk> IN (...) [AND <wheres>] [AND morph guard]
-//	) AS _ranked
-//	WHERE _rn > <offset> AND _rn <= <offset + limit>
+// When the child table declares an index that starts with the foreign
+// key, the query runs once per parent and stops at the limit; otherwise
+// it numbers every child of every parent and keeps the first few, which
+// reads more but never scans the table once per parent. See
+// [engine.PerKeyLateral] and [engine.PerKeyWindow]. An index that exists
+// only in the database is not seen here: declare it with
+// [Table.AddIndex] to get the cheaper plan.
 //
-// Each parent's slice gets at most limit children, skipping the
-// first offset. Mirrors drizzle's "with: { posts: { limit } }"
-// semantics. The extra _rn column is discarded by scanAll since
-// no struct field matches the name.
+// Either way the inner query is a SELECT builder resolved for ctx, like
+// the uncapped load's. Written by hand it had to spell out each of the
+// table's predicates again, and every one it missed was a cap that
+// returned rows from further away.
 func (f *FindBuilder) buildPerParentLimitedSQL(
 	ctx context.Context, rel *Relation, targetKeyCol *Column, rowKeys []any, node *relNode,
 ) (sql string, args []any, err error) {
-	// The child table's context filters, resolved for this request.
-	// The uncapped path gets them from the executor it goes out
-	// through; this writer builds its statement by hand and reaches no
-	// executor, so adding a per-parent cap to a load used to widen it
-	// to every tenant's children — the one shape where asking for FEWER
-	// rows returned rows from further away.
-	var ctxPreds []drops.Expression
-	if !node.unscoped {
-		ctxPreds, err = rel.To.resolveContextFilters(ctx)
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	b := drops.NewBuilder()
-	b.WriteString("SELECT * FROM (SELECT ")
 	cols := rel.To.Columns()
+	list := make([]drops.Expression, len(cols), len(cols)+1)
+	var pk drops.Expression
 	for i, c := range cols {
-		if i > 0 {
-			b.WriteString(", ")
+		list[i] = c
+		if pk == nil && c.IsPrimaryKey() {
+			pk = c
 		}
-		c.WriteSQL(b)
 	}
-	b.WriteString(", ROW_NUMBER() OVER (PARTITION BY ")
-	targetKeyCol.WriteSQL(b)
-	b.WriteString(" ORDER BY ")
-	if len(node.orderBys) > 0 {
-		for i, e := range node.orderBys {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			e.WriteSQL(b)
+	orderBys := node.orderBys
+	if len(orderBys) == 0 {
+		// Default: order by PK so the cap is stable.
+		if pk == nil {
+			pk = targetKeyCol
+		}
+		orderBys = []drops.Expression{pk}
+	}
+
+	keyType, lateral := lateralKeyType(rel.To, targetKeyCol, rowKeys)
+	if !lateral {
+		list = append(list, rowNumber(targetKeyCol, orderBys))
+	}
+	inner := f.db.Select(list...).From(rel.To)
+	if lateral {
+		inner.Where(Eq(targetKeyCol, engine.PerKeyColumn)).
+			OrderBy(orderBys...).Limit(int64(node.limit))
+		if node.offset > 0 {
+			inner.Offset(int64(node.offset))
 		}
 	} else {
-		// Default: order by PK so partitioning is stable.
-		var pk *Column
-		for _, c := range cols {
-			if c.IsPrimaryKey() {
-				pk = c
-				break
-			}
-		}
-		if pk != nil {
-			pk.WriteSQL(b)
-		} else {
-			targetKeyCol.WriteSQL(b)
-		}
+		inner.Where(In(targetKeyCol, padInKeys(rowKeys)...))
 	}
-	b.WriteString(") AS _rn FROM ")
-	rel.To.writeFrom(b)
-	b.WriteString(" WHERE ")
-	In(targetKeyCol, rowKeys...).WriteSQL(b)
 	if rel.Kind == MorphManyKind {
-		b.WriteString(" AND ")
-		Eq(rel.MorphTypeCol, rel.MorphType).WriteSQL(b)
+		inner.Where(Eq(rel.MorphTypeCol, rel.MorphType))
 	}
-	// The child table's global filters, which the uncapped path gets
-	// for free from Select().From(rel.To). This writer builds its SQL
-	// by hand, so it has to spell them out — and without them, adding
-	// a per-parent cap to a load quietly widened it, handing back the
-	// soft-deleted and out-of-tenant children the same load returns
-	// correctly when it is uncapped.
-	if !node.unscoped {
-		for _, w := range rel.To.Filters() {
-			b.WriteString(" AND ")
-			w.WriteSQL(b)
+	inner.Where(node.wheres...)
+	if node.unscoped {
+		inner.Unscoped()
+	}
+	resolved, err := inner.resolveCtx(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+
+	var stmt drops.Expression
+	if lateral {
+		stmt = engine.PerKeyLateral(engine.PadKeys(rowKeys, nil), keyType, resolved)
+	} else {
+		stmt = engine.PerKeyWindow(resolved, node.offset, node.limit)
+	}
+	sql, args = drops.String(stmt)
+	return sql, args, nil
+}
+
+// rowNumber is [engine.RowNumber] as a node of this package, so that a
+// statement written in the ORDER BY is resolved for the request.
+func rowNumber(partition drops.Expression, orderBys []drops.Expression) drops.Expression {
+	return &opExpr{
+		parts:    []string{"ROW_NUMBER() OVER (PARTITION BY ", " ORDER BY ", ") AS _rn"},
+		operands: []drops.Expression{partition, listOp("", ", ", "", orderBys)},
+	}
+}
+
+// padInKeys pads a key list for IN, where repeating a key changes
+// nothing. See [engine.PadKeys].
+func padInKeys(keys []any) []any {
+	if len(keys) == 0 {
+		return keys
+	}
+	return engine.PadKeys(keys, keys[len(keys)-1])
+}
+
+// lateralKeyType returns the type to cast keys to, and whether the
+// per-parent query may run once per key.
+//
+// Two things are required. The child table has to declare an index
+// starting with the key column, or each run is a scan of the table. And
+// the keys have to be distinct to the server as well as to Go, since a
+// repeated key repeats its rows: that holds for the integer, uuid and
+// text types, and for plain values, where two pointers to one number
+// are two different Go keys.
+func lateralKeyType(t *Table, key *Column, keys []any) (string, bool) {
+	var typ string
+	switch base, _, _ := strings.Cut(key.Type().TypeSQL(), "("); base {
+	case "smallint", "integer", "bigint", "uuid", "text":
+		typ = base
+	case "smallserial":
+		typ = "smallint"
+	case "serial":
+		typ = "integer"
+	case "bigserial":
+		typ = "bigint"
+	case "varchar":
+		// Without the length, which a cast would truncate to.
+		typ = "text"
+	default:
+		return "", false
+	}
+	for _, k := range keys {
+		switch reflect.ValueOf(k).Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+			reflect.String, reflect.Array:
+		default:
+			return "", false
 		}
 	}
-	for _, w := range ctxPreds {
-		b.WriteString(" AND ")
-		w.WriteSQL(b)
+	return typ, t.indexLeadsWith(key)
+}
+
+// indexLeadsWith reports whether the schema declares a whole-table btree
+// index, or a constraint backed by one, whose first column is c.
+func (t *Table) indexLeadsWith(c *Column) bool {
+	leads := func(cols []*Column) bool { return len(cols) > 0 && cols[0].key() == c.key() }
+	if c.IsUnique() || leads(t.primaryKeyColumns()) {
+		return true
 	}
-	for _, w := range node.wheres {
-		b.WriteString(" AND ")
-		w.WriteSQL(b)
+	for _, cols := range t.compositeUniques {
+		if leads(cols) {
+			return true
+		}
 	}
-	b.WriteString(") AS _ranked WHERE _rn > ")
-	b.AddArg(node.offset)
-	b.WriteString(" AND _rn <= ")
-	b.AddArg(node.offset + node.limit)
-	sql, args = b.SQL()
-	return sql, args, nil
+	for _, idx := range t.indexes {
+		if idx.where != nil || (idx.method != "" && !strings.EqualFold(idx.method, "btree")) || len(idx.columns) == 0 {
+			continue
+		}
+		if ref, ok := idx.columns[0].(ColRef); ok && ref.col().key() == c.key() {
+			return true
+		}
+	}
+	return false
 }
 
 // relationKeyField returns the index path of the struct field that maps
@@ -1196,7 +1250,7 @@ func (f *FindBuilder) loadMorphTo(
 			return none, nil, fmt.Errorf("drops/pg: relation %q: morph target table %q has no PRIMARY KEY",
 				rel.Name, b.entry.table.Name())
 		}
-		q := f.db.Select().From(b.entry.table).Where(In(targetPK, ids...))
+		q := f.db.Select().From(b.entry.table).Where(In(targetPK, padInKeys(ids)...))
 		if node.unscoped {
 			q.Unscoped()
 		}

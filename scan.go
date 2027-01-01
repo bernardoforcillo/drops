@@ -19,7 +19,7 @@ var ErrNoRows = errors.New("drops: no rows in result set")
 
 // RowSource is anything that runs itself and hands back a cursor. Every
 // dialect's SelectBuilder already has this method, which is what lets
-// [All] and [One] be generic over builders the root package cannot
+// [All], [One] and [Each] be generic over builders the root package cannot
 // import.
 type RowSource interface {
 	Rows(ctx context.Context) (Rows, error)

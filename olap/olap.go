@@ -1,5 +1,14 @@
-// Package olap provides typed streaming reductions over Drops queries and
-// other sources. Keep projection and filtering in the source when possible.
+// Package olap joins and aggregates typed streams in Go.
+//
+// Use [FromRows] for a Drops query or Iceberg scan and [FromSlice] for
+// in-memory values. A [Join] indexes the right input and streams the
+// left. [Reduce] computes a single value. A [Plan] groups rows, filters
+// groups and ranks the result. Each run reads its inputs again.
+//
+// The zero [Budget] uses memory. Set MemoryBytes to bound estimated
+// retained state and SpillDir to allow temporary files on overflow.
+// The plan shares its budget with nested joins. Use [Plan.Analyze] to
+// inspect the peak state and disk I/O of the same execution.
 package olap
 
 import (

@@ -1,11 +1,14 @@
-package pg
+package engine
 
 import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql/driver"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -15,10 +18,9 @@ import (
 
 // Invalidating a cached query, precisely.
 //
-// [EntityCache] says of its query entries that they "rely on TTL
-// alone — invalidation across an arbitrary WHERE/JOIN topology is
-// intractable in the general case". That is true of the general case
-// and false of the cases services actually cache: a lookup by a
+// Invalidating cached queries across an arbitrary WHERE/JOIN topology
+// is intractable in the general case, and a TTL is the usual answer.
+// That is true of the general case and false of the cases services actually cache: a lookup by a
 // foreign key, a list scoped to a tenant, a row by a unique column.
 // Those have a shape narrow enough to say what a change would have to
 // touch to affect them.
@@ -72,11 +74,9 @@ import (
 //
 // # Why the topics are declared rather than derived
 //
-// drops could not read them off the query even if it wanted to: an
-// [drops.Expression] is a closure that writes SQL, not a tree that
-// can be walked, so there is nothing to inspect between Where and the
-// statement. Making them declared has the better failure mode
-// anyway. A derivation that quietly misses a predicate produces a
+// Not every [drops.Expression] can be read: a Raw fragment or an
+// ExprFunc only writes SQL, and nothing says which rows it looks at.
+// Making topics declared has the better failure mode anyway. A derivation that quietly misses a predicate produces a
 // cache that serves stale rows and reports nothing; a declaration
 // that is too broad produces extra misses, which is visible in a hit
 // rate and harmless in a result.
@@ -122,7 +122,13 @@ const (
 	kindTable topicKind = iota
 	kindUnscoped
 	kindValue
+	kindTTL
 )
+
+// TTLOnly declares that a query depends on nothing: no write makes its
+// result stale, and it lives for the cache's TTL. It saves the lookup of
+// the topics a query without any is given.
+func TTLOnly() Topic { return Topic{kind: kindTTL} }
 
 // TableTopic returns the topic every change to table touches.
 func TableTopic(table string) Topic {
@@ -165,7 +171,27 @@ func (t Topic) Table() string { return t.table }
 // renderTopicValue produces the text form of a topic value. It uses
 // the same %v formatting the primary-key cache keys use, so a value
 // keys the same way in both places.
+//
+// A pointer is its value and a [driver.Valuer] is what it sends. A
+// nullable column is a pointer or a sql.Null in the row a write
+// announces and a plain value in the query that depends on it, and the
+// two have to meet.
 func renderTopicValue(v any) string {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		v = nil
+	}
+	if dv, ok := v.(driver.Valuer); ok {
+		if sent, err := dv.Value(); err == nil {
+			v = sent
+		}
+	}
+	for rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer; rv = rv.Elem() {
+		if rv.IsNil() {
+			v = nil
+			break
+		}
+		v = rv.Elem().Interface()
+	}
 	s := fmt.Sprintf("%v", v)
 	// A value carrying the separator would let two different
 	// (column, value) pairs render to one topic string. Hashing the
@@ -193,7 +219,7 @@ type TopicIndex struct {
 // the safe choice on a backend that evicts under pressure anyway.
 func NewTopicIndex(backend cache.Cache, ttl time.Duration) *TopicIndex {
 	if backend == nil {
-		panic("drops/pg: NewTopicIndex backend cannot be nil")
+		panic("drops/engine: NewTopicIndex backend cannot be nil")
 	}
 	return &TopicIndex{backend: backend, ttl: ttl}
 }
@@ -266,7 +292,7 @@ func (x *TopicIndex) Invalidate(ctx context.Context, topics ...Topic) error {
 // be read as asserting the others were empty. A delete whose old row
 // is unavailable — the default REPLICA IDENTITY carries only the key
 // — therefore invalidates the table topic and no value topics, which
-// is why [ReplicaIdentityFull] matters to a cache as well as to a
+// is why REPLICA IDENTITY FULL matters to a cache as well as to a
 // mirror.
 func (x *TopicIndex) InvalidateRow(ctx context.Context, table string, before, after map[string]any, columns ...string) error {
 	topics := []Topic{TableTopic(table)}
@@ -354,7 +380,7 @@ func (x *TopicIndex) generations(ctx context.Context, keys []string) (map[string
 // isCacheMiss reports whether err is the backend saying "no entry",
 // as opposed to saying it could not answer.
 func isCacheMiss(err error) bool {
-	return err != nil && strings.Contains(err.Error(), cache.ErrNotFound.Error())
+	return errors.Is(err, cache.ErrNotFound)
 }
 
 // newGeneration mints an opaque generation value.
@@ -367,7 +393,7 @@ func isCacheMiss(err error) bool {
 func newGeneration() ([]byte, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return nil, fmt.Errorf("drops/pg: minting a topic generation: %w", err)
+		return nil, fmt.Errorf("drops/engine: minting a topic generation: %w", err)
 	}
 	out := make([]byte, hex.EncodedLen(len(b)))
 	hex.Encode(out, b[:])
@@ -381,7 +407,7 @@ func topicKeys(topics []Topic) []string {
 	seen := make(map[string]struct{}, len(topics))
 	keys := make([]string, 0, len(topics))
 	for _, t := range topics {
-		k := t.String()
+		k := backendKey(t.String())
 		if _, dup := seen[k]; dup {
 			continue
 		}

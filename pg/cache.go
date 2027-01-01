@@ -1,36 +1,30 @@
 package pg
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/gob"
-	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/bernardoforcillo/drops"
 	"github.com/bernardoforcillo/drops/cache"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
-// EntityCache wires a cache backend into an Entity so reads pass
-// through the cache and writes invalidate the matching entries.
-// Construct one via (*Entity[T]).WithCache; do not instantiate
-// directly.
+// EntityCache is the cache behind (*Entity[T]).WithCache. The reading,
+// storing and key building are [engine.ResultCache]'s, the same on every
+// dialect; this file says what an entity keeps in it and when a write
+// takes it out.
 //
 // Cache key conventions:
 //
 //	drops:<table>:pk:<id>          — Get by primary key
-//	drops:<table>:q:<sql-hash>     — query results (best-effort, TTL)
+//	drops:<table>:q:<sql-hash>...  — query results
 //
-// Primary-key entries are invalidated on Update / Save / Delete.
-// Query entries rely on TTL alone — invalidation across an arbitrary
-// WHERE/JOIN topology is intractable in the general case, and TTL is
-// usually the right trade for read-heavy services.
+// Primary-key entries are invalidated by every write that addresses a
+// row by key. Query entries live for the TTL, or until a write touches a
+// table they read or a topic they declared: see [EntityQuery.DependsOn].
 //
 // The two namespaces are not equally safe to fill, and the difference
 // is the tenant. A query entry is keyed by the statement the ctx
@@ -42,33 +36,40 @@ import (
 // query cache and loses the PK cache. See (*Entity).hasRowScope for
 // what goes wrong when a scoped row reaches that namespace.
 //
-// A built-in single-flight group dedupes concurrent identical
-// PK-by-cache-miss reads, so a thundering herd of "give me user 42"
-// resolves to one DB query.
-type EntityCache struct {
-	backend cache.Cache
-	ttl     time.Duration
-	sf      singleFlightGroup
-}
+// Inside a transaction nothing is read from the cache or put in it. A
+// write there removes its entries at once, and again after [DB.InTx]
+// commits. With [DB.Begin] only the first happens.
+type EntityCache = engine.ResultCache
 
 // WithCache attaches c to the entity. ttl=0 means "no expiry" — the
 // entries live until evicted by the backend (memory LRU) or until
 // the cache backend's own policy kicks in. A non-zero ttl is
-// recommended for query-result caching.
+// recommended for query-result caching. A nil c attaches nothing.
 func (e *Entity[T]) WithCache(c cache.Cache, ttl time.Duration) *Entity[T] {
-	e.cache = &EntityCache{backend: c, ttl: ttl}
+	e.cache = engine.NewResultCache(c, ttl)
+	if c != nil && e.topics == nil {
+		e.topics = engine.NewTopicIndex(c, 0)
+	}
 	return e
 }
+
+// Cache returns the cache [Entity.WithCache] made, nil without one. Its
+// Observe and Stats say what the cache does.
+func (e *Entity[T]) Cache() *EntityCache { return e.cache }
 
 // HasCache reports whether a cache is wired up.
 func (e *Entity[T]) HasCache() bool { return e.cache != nil }
 
-// pkKey builds the cache key for a primary-key lookup.
-//
-// The values are joined with a separator that cannot appear in a
-// rendered key value, so a composite key ("ab", "c") cannot collide
-// with ("a", "bc") — the kind of collision that would serve one row
-// in place of another.
+// cacheFor returns the cache a read on db may use, nil in a transaction.
+func (e *Entity[T]) cacheFor(db *DB) *EntityCache {
+	if e.cache == nil || engine.InTransaction(db.drv) {
+		return nil
+	}
+	return e.cache
+}
+
+// pkKey builds the cache key for a primary-key lookup, the values of a
+// composite key joined with the unit separator.
 func (e *Entity[T]) pkKey(values []any) string {
 	var sb strings.Builder
 	sb.WriteString("drops:")
@@ -83,205 +84,267 @@ func (e *Entity[T]) pkKey(values []any) string {
 	return sb.String()
 }
 
-// queryKey builds the cache key for a rendered SELECT (sql + args).
-// SHA-256 of the encoded form keeps the key one fixed-width token
-// whatever the statement's size.
-//
-// Since P0-1 this key is a tenant-isolation boundary and not only a
-// lookup shortcut, and it is built like one. The tenant predicate is
-// resolved by the executor rather than by the caller, so the *sql* of
-// two tenants asking the same question is byte-identical: the only
-// thing separating their cached result sets is that their tenant
-// values are bound as arguments and hashed in here. What that asks of
-// the encoding, and of the digest, follows — and none of it is
-// optional.
-//
-// Arguments are encoded with their dynamic type. A bare %v erases it,
-// so WithTenant(ctx, "7") and WithTenant(ctx, int64(7)) produced the
-// same key — and an application that reads the tenant off an HTTP
-// header on one path and out of a database column on another has both
-// spellings of the same customer id in the same process. One of them
-// was served the other's rows.
-//
-// Pointer arguments are followed to the value they point at instead of
-// being rendered as an address. An address is not stable across runs
-// (which would only cost hit rate), but it is also *reused*: once the
-// pointee is collected the allocator may hand the same address to a
-// different tenant's value, and the second one inherits the first
-// one's cache entry.
-//
-// Each rendered value is length-prefixed so it cannot spell out its
-// neighbours: without it an argument containing the separator byte can
-// reproduce the encoding of a different argument list.
-//
-// The whole digest goes into the key, where the first 64 bits used to.
-// At 64 bits a collision is expected around 2^32 entries, which is a
-// population a busy cache reaches, and a collision here does not
-// corrupt an entry — it answers one tenant's query with another
-// tenant's rows. Forty-eight more bytes per key is not a price worth
-// arguing about against that.
-func queryKey(table, sql string, args []any) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%d\x00%s", len(sql), sql)
-	for _, a := range args {
-		hashArg(h, a)
+// invalidate runs fn now and, in a transaction, again once it commits.
+// See [engine.AfterCommit] for why once is not enough.
+func (db *DB) invalidate(ctx context.Context, fn func(context.Context)) {
+	fn(ctx)
+	if db.afterCommit != nil {
+		db.afterCommit.Add(fn)
 	}
-	return fmt.Sprintf("drops:%s:q:%s", table, hex.EncodeToString(h.Sum(nil)))
-}
-
-// hashArg writes one bound argument into h as
-// "\x00<dynamic type>\x00<len>\x00<value>". See queryKey for why the
-// type and the length are in there and why pointers are dereferenced.
-func hashArg(h io.Writer, a any) {
-	fmt.Fprintf(h, "\x00%T", a)
-	v := reflect.ValueOf(a)
-	for v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			break
-		}
-		v = v.Elem()
-	}
-	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
-		// A nil argument has no value to render, and its type is
-		// already in the digest.
-		fmt.Fprint(h, "\x00nil")
-		return
-	}
-	rendered := fmt.Sprintf("%v", v.Interface())
-	fmt.Fprintf(h, "\x00%d\x00%s", len(rendered), rendered)
-}
-
-// encodeGob serialises v into a byte slice via encoding/gob.
-func encodeGob(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(v); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// decodeGob deserialises b into dest via encoding/gob.
-func decodeGob(b []byte, dest any) error {
-	return gob.NewDecoder(bytes.NewReader(b)).Decode(dest)
-}
-
-// readPK looks up the cached row for id. Returns (true, nil) on hit,
-// (false, nil) on miss, (false, err) on a backend error other than
-// "not found".
-func (c *EntityCache) readPK(ctx context.Context, key string, dest any) (bool, error) {
-	raw, err := c.backend.Get(ctx, key)
-	if err != nil {
-		if errors.Is(err, cache.ErrNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	if err := decodeGob(raw, dest); err != nil {
-		// Stale or corrupted entry — drop it so the next miss can
-		// repopulate cleanly.
-		_, _ = c.backend.Delete(ctx, key)
-		return false, nil
-	}
-	return true, nil
-}
-
-// writeKey serialises v and stores it under key with the configured
-// TTL. Errors are returned to the caller — typical use is to ignore
-// them (cache writes are best-effort).
-func (c *EntityCache) writeKey(ctx context.Context, key string, v any) error {
-	b, err := encodeGob(v)
-	if err != nil {
-		return err
-	}
-	return c.backend.Set(ctx, key, b, c.ttl)
 }
 
 // refreshPK reconciles the PK namespace with a row this entity has
 // just written. An unscoped entity stores the row, so the next Get by
-// that id hits; a scoped entity deletes whatever is under the key.
+// that id hits; a scoped entity deletes whatever is under the key, and
+// so does a write in a transaction, whose row is not committed yet.
 //
-// The deletion is the half that is easy to leave out, and leaving it
-// out is what "the PK cache never holds a scoped row" degrades into
-// when only the write is gated. Refusing to write keeps this entity
-// from *adding* a scoped row to a namespace with no room for the
-// scope. It says nothing about an entry that is already there, and one
-// eventually is: left by a build from before the table was scoped, or
-// by a sibling entity over the same table that is not scoped — the two
-// cases invalidatePK is written for. That entry is never refreshed by
-// the writes it should have followed and never removed either, so it
-// answers with pre-scope values for as long as the backend keeps it.
-// A row that is wrong for ever is a worse outcome than the one the
-// gate was added to prevent, and both are avoided by the same rule:
-// gate what goes in, never what comes out.
-func (e *Entity[T]) refreshPK(ctx context.Context, values []any, row T) {
-	if e.cache == nil {
+// The deletion is the half that is easy to leave out. Refusing to write
+// keeps this entity from *adding* a scoped row to a namespace with no
+// room for the scope. It says nothing about an entry that is already
+// there — left by a build from before the table was scoped, or by a
+// sibling entity over the same table that is not — which would then
+// answer with old values for as long as the backend keeps it. So: gate
+// what goes in, never what comes out.
+func (e *Entity[T]) refreshPK(db *DB, ctx context.Context, values []any, row *T) {
+	c := e.cacheFor(db)
+	if c == nil || e.hasRowScope() {
+		e.invalidatePK(db, ctx, values)
 		return
 	}
-	if e.hasRowScope() {
-		e.invalidatePK(ctx, values)
-		return
-	}
-	_ = e.cache.writeKey(ctx, e.pkKey(values), row)
+	c.Store(ctx, e.table.Name(), e.pkKey(values), row)
 }
 
-// invalidatePK deletes the PK entry for id. Safe to call when no
-// cache is attached (no-op).
+// invalidatePK deletes the PK entries of the rows with these keys. Safe
+// to call when no cache is attached (no-op).
 //
-// Unlike the writes, this is not gated on (*Entity).hasRowScope. A
-// scoped entity is not supposed to have an entry under that key at
-// all, and deleting one that is not there costs a round trip and
-// cannot leak anything; deleting one that *is* there — left by an
-// older build, or by a sibling entity over the same table that is not
-// scoped — is exactly what should happen. Gates belong on the paths
-// that put rows in, never on the path that takes them out.
-func (e *Entity[T]) invalidatePK(ctx context.Context, values []any) {
-	if e.cache == nil {
+// It is not gated on (*Entity).hasRowScope. A scoped entity is not
+// supposed to have an entry under that key at all, and deleting one that
+// is not there costs a round trip and cannot leak anything; deleting one
+// that *is* there — left by an older build, or by a sibling entity over
+// the same table that is not scoped — is exactly what should happen.
+// Gates belong on the paths that put rows in, never on the path that
+// takes them out.
+func (e *Entity[T]) invalidatePK(db *DB, ctx context.Context, keys ...[]any) {
+	if e.cache == nil || len(keys) == 0 {
 		return
 	}
-	_, _ = e.cache.backend.Delete(ctx, e.pkKey(values))
-}
-
-// ----------------------------------------------------------------------
-// Single-flight
-// ----------------------------------------------------------------------
-
-// singleFlightGroup dedupes concurrent identical lookups. Adapted
-// from golang.org/x/sync/singleflight, kept minimal so drops takes
-// no external dependency. Safe for concurrent use.
-type singleFlightGroup struct {
-	mu sync.Mutex
-	m  map[string]*sfCall
-}
-
-type sfCall struct {
-	wg  sync.WaitGroup
-	val any
-	err error
-}
-
-// do runs fn under key. Concurrent callers with the same key share
-// the result of one fn invocation.
-func (g *singleFlightGroup) do(key string, fn func() (any, error)) (any, error) {
-	g.mu.Lock()
-	if g.m == nil {
-		g.m = map[string]*sfCall{}
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = e.pkKey(k)
 	}
-	if c, ok := g.m[key]; ok {
-		g.mu.Unlock()
-		c.wg.Wait()
-		return c.val, c.err
+	db.invalidate(ctx, func(ctx context.Context) { e.cache.Delete(ctx, e.table.Name(), names...) })
+}
+
+// invalidateRows is for a bulk write that may have changed rows.
+func (e *Entity[T]) invalidateRows(db *DB, ctx context.Context, rows []T) {
+	if e.cache != nil {
+		keys := make([][]any, len(rows))
+		for i := range rows {
+			keys[i] = e.pkValuesOf(&rows[i])
+		}
+		e.invalidatePK(db, ctx, keys...)
 	}
-	c := &sfCall{}
-	c.wg.Add(1)
-	g.m[key] = c
-	g.mu.Unlock()
+	e.invalidateTopicsConservatively(db, ctx)
+}
 
-	c.val, c.err = fn()
-	c.wg.Done()
+// Topic names data a cached query read or a write touched. See
+// [engine.Topic].
+type Topic = engine.Topic
 
-	g.mu.Lock()
-	delete(g.m, key)
-	g.mu.Unlock()
+// TopicIndex keeps the generation of every topic. See
+// [engine.TopicIndex].
+type TopicIndex = engine.TopicIndex
 
-	return c.val, c.err
+// TableTopic returns the topic every change to table touches.
+func TableTopic(table string) Topic { return engine.TableTopic(table) }
+
+// UnscopedTopic returns the topic touched only by a change to table that
+// cannot name the values it affected.
+func UnscopedTopic(table string) Topic { return engine.UnscopedTopic(table) }
+
+// ValueTopic returns the topic for the rows of table where column equals
+// value.
+func ValueTopic(table, column string, value any) Topic {
+	return engine.ValueTopic(table, column, value)
+}
+
+// TTLOnly declares that no write makes a query's result stale. See
+// [engine.TTLOnly].
+func TTLOnly() Topic { return engine.TTLOnly() }
+
+// NewTopicIndex returns an index over backend. ttl has to outlive the
+// query entries that depend on it; 0 means no expiry.
+func NewTopicIndex(backend cache.Cache, ttl time.Duration) *TopicIndex {
+	return engine.NewTopicIndex(backend, ttl)
+}
+
+// DependsOn declares the topics whose invalidation must evict this
+// query's cached result.
+//
+// Without it a query depends on every table it reads, and any write to
+// one of them drops its entry. Declaring topics narrows that: an entry
+// outlives the writes that cannot have changed it. [TTLOnly] drops the
+// dependency altogether. See [engine.Topic] for how to pick them, and for
+// the one rule that keeps it safe: a filtered query declares
+// [UnscopedTopic] plus its [ValueTopic]s, and an unfiltered one
+// declares [TableTopic].
+//
+//	Orders.Query().
+//	    Where(pg.Eq(OrderCustomer, id)).
+//	    DependsOn(
+//	        pg.UnscopedTopic("orders"),
+//	        pg.ValueTopic("orders", "customer_id", id),
+//	    ).
+//	    All(ctx)
+//
+// It has no effect unless the entity has a cache ([Entity.WithCache]), and
+// a [ValueTopic] needs its column named in [Entity.WithTopics].
+func (q *EntityQuery[T]) DependsOn(topics ...Topic) *EntityQuery[T] {
+	q.deps = append(q.deps, topics...)
+	return q
+}
+
+// WithTopics attaches a [TopicIndex] so queries on this entity can
+// declare dependencies with [EntityQuery.DependsOn] and writes
+// announce what they touched.
+//
+// columns names the columns a write reports value topics for: the
+// foreign keys, the tenant id, the columns queries are scoped by.
+// Naming a column that no query scopes by costs one wasted
+// invalidation per write; omitting one that a query does scope by
+// leaves that query's entry alive until its TTL, which is the failure
+// this is meant to prevent — so err towards naming more.
+//
+// Every write through the entity then invalidates what it may have
+// changed: a Create names the values of the new row, and the others
+// reach the whole table. A statement that bypasses the
+// entity layer announces nothing, and owes the cache a
+// [TopicIndex.InvalidateTable].
+func (e *Entity[T]) WithTopics(idx *TopicIndex, columns ...string) *Entity[T] {
+	e.topics = idx
+	e.topicCols = append([]string(nil), columns...)
+	return e
+}
+
+// invalidateTopics announces a row change to the entity's topic
+// index. before and after may each be nil (an insert has no before,
+// a delete no after).
+//
+// Failures are swallowed the way the primary-key invalidation above
+// swallows them: a cache that could not be told about a write serves
+// stale rows until their TTL, and turning that into a failed write
+// would take the application down for a cache outage.
+func (e *Entity[T]) invalidateTopics(db *DB, ctx context.Context, before, after map[string]any) {
+	if e.topics == nil {
+		return
+	}
+	db.invalidate(ctx, func(ctx context.Context) {
+		e.cache.Failed(ctx, e.table.Name(), e.topics.InvalidateRow(ctx, e.table.Name(), before, after, e.topicCols...))
+	})
+}
+
+// topicRow renders the entity's topic columns out of a value, for the
+// invalidation announcement. Columns the struct does not map are
+// absent rather than nil — see [TopicIndex.InvalidateRow] for why the
+// difference matters.
+func (e *Entity[T]) topicRow(v *T) map[string]any {
+	if e.topics == nil || v == nil || len(e.topicCols) == 0 {
+		return nil
+	}
+	row := make(map[string]any, len(e.topicCols))
+	for _, name := range e.topicCols {
+		for _, cf := range e.colFields {
+			if cf.col.Name() != name {
+				continue
+			}
+			rv := reflect.Indirect(reflect.ValueOf(v))
+			if rv.Kind() == reflect.Struct {
+				row[name] = rv.FieldByIndex(cf.field).Interface()
+			}
+			break
+		}
+	}
+	return row
+}
+
+// invalidateTopicsConservatively announces a change to the entity's
+// table that cannot name the values it affected.
+//
+// Update, Save, Delete, Patch and the bulk writes all land here, and the reason is the
+// same for each: drops does not read a row before writing it, so it
+// knows what the row became and not what it was. An update that moves
+// an order from customer 7 to customer 9 changes the answer to both
+// "orders of 7" and "orders of 9", and an invalidation built from the
+// new value alone would leave customer 7's cached list holding a row
+// that has left it. Reading the old row first would make every write
+// two round trips to buy precision most callers do not need.
+//
+// So these writes reach every query on the table, which is correct
+// and blunt. Two ways to get the precision back when it matters:
+//
+//   - Call [TopicIndex.InvalidateRow] directly with the before-image
+//     you already have.
+//   - Drive invalidation from the change stream instead. A logical
+//     replication consumer is handed both images by the server (see
+//     [ReplicaIdentityFull]), so it can be exact without any extra
+//     read — which is how InstantDB does it, and the reason its
+//     invalidation is precise where a write-path hook cannot be.
+func (e *Entity[T]) invalidateTopicsConservatively(db *DB, ctx context.Context) {
+	if e.topics == nil {
+		return
+	}
+	db.invalidate(ctx, func(ctx context.Context) {
+		e.cache.Failed(ctx, e.table.Name(), e.topics.InvalidateTable(ctx, e.table.Name()))
+	})
+}
+
+// attachCache makes sel read through the entity's cache, or not at all
+// inside a transaction. The topics a query declared count only when the
+// entity has an index for writes to announce them on.
+func (e *Entity[T]) attachCache(sel *SelectBuilder, deps []Topic) {
+	sel.results, sel.topics, sel.topicIndex = e.cacheFor(sel.db), nil, nil
+	if e.topics != nil {
+		sel.topics, sel.topicIndex = deps, e.topics
+	}
+}
+
+// Cached answers this SELECT from c, and fills c with what it read:
+//
+//	results := engine.NewResultCache(redis, time.Minute)
+//	err := db.Select().From(Orders).Where(OrderCustomer.Eq(id)).
+//	    Cached(results,
+//	        engine.UnscopedTopic("orders"),
+//	        engine.ValueTopic("orders", "customer_id", id)).
+//	    All(ctx, &orders)
+//
+// topics say which writes make the result stale. Without any they are the
+// tables the statement reads; with [engine.TTLOnly] it lives for the TTL. See [engine.ResultCache.Invalidate].
+//
+// It covers All, One and Count. The key is made from the statement this request
+// sends, its filters included, so two tenants never share an entry. What
+// dest pointed at is replaced. A query in a transaction, or one that locks rows, is not
+// cached, and neither is any query when c is nil.
+func (s *SelectBuilder) Cached(c *engine.ResultCache, topics ...engine.Topic) *SelectBuilder {
+	s.results, s.topics = c, topics
+	return s
+}
+
+// read runs one rendered statement and scans it into dest, through the
+// cache when there is one.
+func (s *SelectBuilder) read(ctx context.Context, sql string, args []any, dest any, scan func(drops.Rows, any) error) error {
+	c := s.results
+	if c != nil && (engine.InTransaction(s.db.drv) || s.forUpdate) {
+		c = nil
+	}
+	st := engine.Statement{SQL: sql, Args: args, Topics: s.topics, Index: s.topicIndex}
+	if s.from != nil {
+		st.Table = s.from.Name()
+	}
+	return c.Query(ctx, st, dest, func(ctx context.Context, dest any) error {
+		rows, err := s.db.Query(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		return scan(rows, dest)
+	})
 }

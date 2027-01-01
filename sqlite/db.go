@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/engine"
 )
 
 // DB is the entry point for issuing SQLite queries through a
@@ -30,6 +31,10 @@ type DB struct {
 	// that would leave a declared relation field unloaded. See
 	// strict.go.
 	strictLoading bool
+
+	// afterCommit collects the cache invalidations of the transaction
+	// InTx opened, and is nil outside one. See cache.go.
+	afterCommit *engine.AfterCommit
 }
 
 // New wraps a drops.Driver as a SQLite DB.
@@ -141,6 +146,16 @@ func (db *DB) inTxOnce(ctx context.Context, opts sql.TxOptions, fn func(*DB) err
 	inner, tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
+	}
+	// A nested transaction leaves its invalidations to the outer one:
+	// nothing it wrote is visible before that commits.
+	if db.afterCommit == nil {
+		inner.afterCommit = &engine.AfterCommit{}
+		defer func() {
+			if err == nil {
+				inner.afterCommit.Run(ctx)
+			}
+		}()
 	}
 	rollback := func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

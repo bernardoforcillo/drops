@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
+	osexec "os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +85,7 @@ func TestPGXCacheInvalidationAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestPGXCacheInvalidationAcrossProcesses$", "-test.v")
+	cmd := osexec.CommandContext(ctx, binary, "-test.run=^TestPGXCacheInvalidationAcrossProcesses$", "-test.v")
 	cmd.Env = append(os.Environ(), "DROPS_TEST_CACHE_SLOT="+slot,
 		"DROPS_TEST_CACHE_TABLE="+orders.Name(), "DROPS_TEST_CACHE_PREFIX="+prefix)
 	if output, err := cmd.CombinedOutput(); err != nil {

@@ -25,7 +25,13 @@ difference, and [cloudflare.md](cloudflare.md) is the page for it.
 | Entity cache (`WithCache`) | ✅ | ✅ | ✅ | — | — | — |
 | [Cached SELECT](caching.md#any-select-on-any-dialect) (`Cached`) | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | [Result cache](caching.md#composing-a-cache-for-any-dialect) (`cache.LoadJSON`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| [OLAP in Go](../olap/README.md) | `FromRows` | `FromRows` | `FromRows` | `FromRows` | `FromRows` | `FromSlice` |
 | Vector search | ✅ pgvector | — | — | ✅ built-in | — | ✅ native |
+
+Use `olap.FromRows[T](query)` with a SELECT builder or an
+[Iceberg scan](../adapters/iceberg/README.md). For Qdrant, pass the
+returned hits to `olap.FromSlice(hits)` to aggregate that result set.
+The search limit still determines which hits reach the plan.
 
 ³ DuckDB has `Introspect`, `BuildSnapshot`, `Diff`, `Push` and
 `CheckDrift`, but no file-based migrations, and its `Diff` returns a

@@ -1,6 +1,7 @@
 # Testing drops
 
-There are two suites, and the split is the point.
+Run the core suite from the repository root. Optional modules have
+their own `go.mod` and test commands.
 
 ## The unit suite
 
@@ -10,6 +11,23 @@ a test author wrote down.
 
 That is a real check and it catches a lot. It also has a blind spot,
 and the blind spot has a track record.
+
+### OLAP and Iceberg
+
+Run these commands from the repository root.
+
+```sh
+go test ./olap
+go test -C adapters/iceberg ./...
+```
+
+The [OLAP suite](../olap/README.md#benchmark) checks ordered results
+across worker counts and compares in-memory execution with disk spill.
+The [Iceberg suite](../adapters/iceberg/README.md) needs Go 1.26.3 or
+later and creates a local catalog. To include the PostgreSQL join, set
+`DROPS_PG_DSN` to a test database that permits temporary tables and run
+`go test -C adapters/iceberg -v -run '^TestPostgresIcebergRevenue$' .`.
+Without the DSN the test skips.
 
 ## Why the integration suite exists
 

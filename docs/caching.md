@@ -62,6 +62,22 @@ remain visible on other instances until its TTL expires. Cache errors
 are returned to the caller. LoadJSON requires JSON round trips to
 preserve the result, including any numeric types.
 
+For a [typed OLAP plan](../olap/README.md), cache the final groups.
+The callback runs the join and aggregation on a miss.
+
+```go
+top, err := cache.LoadJSON(ctx, stack, key, time.Hour,
+    func(ctx context.Context) ([]olap.Group[string, int64], error) {
+        return plan.Run(ctx, sales)
+    })
+```
+
+For revenue by country, include the orders revision, customer snapshot
+ID, date range, tenant, access scope and ranking version in the key.
+When either source changes, use a new key or delete the old one.
+The TTL controls reuse of the result. The plan's spill files last
+only for the execution that created them.
+
 Object-store expiry is logical. Use a disposable directory with a size
 limit and configure a lifecycle rule for the bucket prefix. Keep cached
 results separate from the DuckDB database. Cloud Run's writable disk
@@ -70,6 +86,13 @@ with RAM only. Add shared storage when repeated cold starts justify
 the extra operations. The snapshot cache in duckdbgcs is independent.
 
 ## Any SELECT, on any dialect
+
+Choose the cache at the point where you consume the result. The builder's
+`Cached` methods cache materialized SQL results. `drops.All`, `drops.One`,
+`drops.Each` and `olap.FromRows` use the builder's `Rows` cursor and run
+the query each time. To reuse the final ranking across several sources,
+wrap `plan.Run` in `cache.LoadJSON` as shown above. Its key is independent
+of SQL topics. A backend error from `LoadJSON` reaches the caller.
 
 The cache is part of the query engine, so PostgreSQL, MySQL, SQLite,
 ClickHouse and DuckDB share one implementation:

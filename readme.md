@@ -136,10 +136,9 @@ service ends up writing by hand — each with a page in
   follows it join without a gap), plus `mirror.LogicalSource`, which
   feeds a mirror from the log instead of asking every writer to write
   to an outbox too.
-- **[Precise query-cache invalidation](docs/caching.md)** — a query declares the topics
-  it read, a write announces the topics it touched, and an overlap
-  evicts. The alternative, and what the query cache had before, is a
-  TTL.
+- **[Query-cache invalidation](docs/caching.md)** — cached SELECTs
+  depend on the tables they read by default. Use topics to narrow
+  invalidation or `engine.TTLOnly()` to rely on expiry.
 - **[Plan hints and plan assertions](docs/plans.md)** — `pg_hint_plan` directives
   rendered as a leading comment, and expectations (`UsesIndex`,
   `NoSeqScanOn`, `NoNestedLoopOver`) that a test can hold the plan to.
@@ -160,7 +159,7 @@ service ends up writing by hand — each with a page in
 
 Every dialect shares the root `drops` package (driver interface,
 `Expression`, `Builder`, `Hook`, transactions, and the generic
-`All[T]` / `One[T]` result scanners).
+`All[T]`, `One[T]` and `Each[T]` result scanners).
 
 ## Install
 
@@ -596,15 +595,20 @@ Operators come in two flavours:
 
 ### Scanning
 
-`All(ctx, &dest)` and `One(ctx, &dest)` scan rows into struct values.
-Field-to-column mapping rules:
+Use `drops.All[T](ctx, query)` for a slice, `drops.One[T](ctx, query)`
+for the first row or `drops.Each(ctx, query, visit)` to stream rows.
+The visitor receives one typed value and returns an error to stop.
+These helpers use `Rows` directly. For a cached SELECT, use the
+[builder's materializing methods](docs/caching.md#any-select-on-any-dialect).
+
+For struct projections the scanner tries these names in order.
 
 1. `drop:"name"` struct tag, if present (`drop:"-"` to skip)
 2. exact field name match
-3. snake_case of the field name (`UserID` → `user_id`)
+3. camelCase of the field name (`UserID` → `userId`)
 
-Unmatched columns go to a discard sink, so projecting fewer columns
-than the struct has is fine.
+For `user_id`, tag the field with `drop:"user_id"`. Unmatched columns
+are discarded. Fields absent from the result keep their zero values.
 
 ### Observability
 
@@ -1860,6 +1864,7 @@ to the origin — which is what logical replication needs.
 
 ```
 drops/                       driver interface + SQL primitives + Hook
+drops/engine/                shared SQL generation, keyset paging and result cache
 drops/pg/                    Postgres schema, query builders, relations,
                              migrations, snapshot/diff/generate
 drops/sqlite/                SQLite schema, query builders, entities,
@@ -1867,6 +1872,9 @@ drops/sqlite/                SQLite schema, query builders, entities,
 drops/clickhouse/            ClickHouse schema, engines, query builder,
                              analytical aggregates, introspection + push
 drops/mysql/                 MySQL / MariaDB schema, query builders, entities
+drops/duckdb/                DuckDB schema, query builders and analytics
+drops/olap/                  typed streams, joins, aggregation and disk spill
+drops/adapters/iceberg/      optional Iceberg scans over Arrow batches
 drops/qdrant/                Qdrant vector-database HTTP client
 drops/vector/                portable vector search shared by pg/CH/Qdrant
 drops/cloudflare/            shared Cloudflare API client: token, envelope, retries
@@ -1976,9 +1984,8 @@ list, and each line says what it costs you.
   database — `pg.TestTx` and `pg.NewFactory` both connect, and the
   pure-Go SQLite driver lives in `integration/go.mod` where a user's
   build cannot reach it.
-- MySQL relations are declaration-only — no eager loading — and it has
-  no saga, audit, tenancy, authz or cache. SQLite has sentinel errors
-  but no driver-error classifier, where pg and MySQL have one.
+- MySQL and SQLite load relations one level deep. SQLite has sentinel
+  errors but no driver-error classifier, where pg and MySQL have one.
 
 **Deliberately absent, and staying that way**
 

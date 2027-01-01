@@ -5,6 +5,33 @@ SELECT builder, an [Iceberg scan](../adapters/iceberg/README.md), a slice
 of Go values or a custom stream. A stream calls the visitor for each row
 and stops on the first error. The core module has no external dependencies.
 
+Run the [top countries example](example_test.go) from the repository root.
+
+```sh
+go test ./olap -run '^ExamplePlan_Analyze$' -v
+```
+
+The example combines two sources. Four sales produce three groups and
+the top two both total 500 cents. The country code breaks the tie.
+
+## Choosing a source
+
+| Input | Adapter | What the plan reads |
+|---|---|---|
+| PostgreSQL, MySQL, SQLite, D1, ClickHouse or DuckDB SELECT | `olap.FromRows[Sale](query)` | A new cursor on each run |
+| Iceberg | `olap.FromRows[Sale](scan)` | Projected columns from the selected snapshot |
+| Go slice or Qdrant hits | `olap.FromSlice(rows)` | The supplied values in slice order |
+| Custom reader | `olap.Stream[T]` | Values passed to the visitor |
+
+Use the scanner's `drop:"amount_cents"` tag for a column named
+`amount_cents`. Use a pointer field for a nullable number and decide how
+to handle nil in the reducer. For a custom reader, check the context,
+return the first visitor error and release resources before returning.
+Each run opens its sources again. Keep the transaction open through
+`Run` or `Analyze` when a source uses a transaction.
+
+## Grouping and ranking
+
 ```go
 type Sale struct {
     Region string
@@ -39,6 +66,24 @@ limit is unbounded. `MaxGroups` stops a runaway aggregation with
 `ErrGroupLimit`. It counts groups before `Having` and `Limit`.
 Choose accumulator types and overflow and NULL handling in `Add`.
 
+The accumulator starts at its Go zero value. An average can store a sum
+and count, then divide after aggregation. To keep only countries with at
+least 500 cents and break ties alphabetically, set these callbacks before
+running the plan.
+
+```go
+plan.Having = func(g olap.Group[string, int64]) bool { return g.Value >= 500 }
+plan.Compare = func(a, b olap.Group[string, int64]) int {
+    if byRevenue := cmp.Compare(b.Value, a.Value); byRevenue != 0 {
+        return byRevenue
+    }
+    return cmp.Compare(a.Key, b.Key)
+}
+```
+
+With no tie breaker, equal totals retain first appearance. If the source
+order can change, use a unique secondary key for a repeatable top N.
+
 ## Joining sources
 
 The right input is indexed by key. Each left row emits one result per
@@ -62,12 +107,19 @@ sales := join.Stream(olap.FromRows[Order](orders), olap.FromRows[Customer](custo
 top, err := plan.Run(ctx, sales)
 ```
 
+Build the smaller input on the right when the join permits it. A customer
+with two matching records contributes the order amount twice. Filter or
+deduplicate the customer source first if each order should count once.
+For a nullable ID, return `0, false` for nil and `*id, true` otherwise.
+With `LeftOuter`, handle a nil customer in `Project` before reading its fields.
+
 ## Parallel execution
 
 Set `Workers` on the join and the plan to use more cores. Zero and one
 run on the calling goroutine.
 
 ```go
+// Set these before calling join.Stream, which captures the join by value.
 join.Workers = runtime.GOMAXPROCS(0)
 plan.Workers = runtime.GOMAXPROCS(0)
 ```
@@ -84,10 +136,23 @@ buffers up to 512 probe rows per worker before it emits their matches.
 
 Memory budgets apply to the workers together. Uncharged state stays below
 one sixteenth of the limit. Rows queued between goroutines, up to 3,072
-per worker, are not charged, so allow for them when rows are large. A budget with a spill directory runs on one goroutine. Before Go
-1.24 only string and common integer keys are spread over the workers.
+per worker, are not charged, so allow for them when rows are large.
+Before Go 1.24 only plain `string`, `int`, `int32`, `int64`, `uint32`
+and `uint64` keys spread over workers. Other keys use one partition.
 
 ## Optional budgets
+
+| Goal | Plan settings | Behavior |
+|---|---|---|
+| Keep everything in memory | `Budget{}` | No state limit. Workers are available. |
+| Fail on overflow | `MemoryBytes > 0` | Workers share the limit. Overflow returns `ErrMemoryBudget`. |
+| Preserve input order on disk | `MemoryBytes > 0` and `SpillDir` | A single goroutine uses an indexed spill on overflow. |
+| Batch disk writes | Same budget plus `BlockSpill: true` | The aggregate processes partitions in passes. |
+
+Set `DiskBytes` to cap temporary file contents across operators. Zero
+leaves disk usage uncapped. A spill-enabled plan runs serially even if
+the data fits in memory. A join can also set its own budget before
+calling `Stream`. A zero join memory limit inherits the plan budget.
 
 Set the budget on the plan. The default zero budget keeps the original
 in-memory execution path. A positive `MemoryBytes` without a spill
@@ -158,6 +223,26 @@ Use `olap.AnalyzeStream` to profile a join without an aggregate. I/O
 counts are file reads and writes issued by the engine. They exclude
 filesystem metadata and may differ from physical disk operations.
 
+Use `errors.Is` with `olap.ErrMemoryBudget`, `olap.ErrDiskBudget` or
+`olap.ErrSpillValue`. `Run` and `Analyze` return no partial groups on
+failure. `AnalyzeStream` may already have delivered rows to its visitor.
+
+```go
+top, report, err := plan.Analyze(ctx, sales)
+for _, op := range report.Operators {
+    fmt.Printf("%s: %d in, %d out, spilled=%t, read=%d, wrote=%d\n",
+        op.Name, op.InputRows, op.OutputRows, op.Spilled, op.BytesRead, op.BytesWritten)
+}
+if err != nil {
+    return err
+}
+fmt.Println(top)
+```
+
+Compare `report.PeakMemoryBytes` with the plan limit. Operator peaks can
+occur at different times. Use `report.Duration` for elapsed time because
+the aggregate already includes time spent in the join.
+
 ## Benchmark
 
 The block benchmark measures the join, aggregation and complete query
@@ -174,7 +259,13 @@ system's peak resident memory. This includes inputs, setup and the
 untimed verification run. The report's peak state covers retained
 operator data only.
 
-`BenchmarkWorkers` runs the complete query with 1 to 16 workers.
+`BenchmarkWorkers` runs the complete query with 1, 2, 4, 8 and 16 workers
+on 131,072 rows per side by default. Compare the unbounded run with a
+64 MiB memory budget and no spill directory.
+
+```sh
+go test ./olap -run '^$' -bench '^BenchmarkWorkers$' -benchmem -benchtime=1x -count=3
+```
 
 From the repository root, run the same join, group and top-10 query
 with no budget, a budget large enough for memory and a budget that
@@ -198,6 +289,6 @@ for a revenue query with a shared budget and an explicit tie breaker.
 
 Project and filter at the source when possible. A plan runs in process
 and does not impose a common transaction or snapshot on independent
-sources. When caching
-results with `cache.LoadJSON`, include all source revisions, tenant and
-plan parameters in the key.
+sources. When [caching results](../docs/caching.md#composing-a-cache-for-any-dialect)
+with `cache.LoadJSON`, include all source revisions, tenant and plan
+parameters in the key.

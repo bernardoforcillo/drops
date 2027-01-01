@@ -52,7 +52,7 @@ func FromTable(t *table.Table, opts ...table.ScanOption) Source {
 }
 
 // Rows streams the projected columns. Callers must close the cursor;
-// drops.All and drops.One do this automatically.
+// drops.All, drops.One and drops.Each do this automatically.
 func (s Source) Rows(ctx context.Context) (drops.Rows, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

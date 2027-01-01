@@ -112,6 +112,15 @@ func run() error {
 // records the imports that spelling needs, each by path and by the
 // package's own name.
 func render(t reflect.Type, imports map[string]string) (string, error) {
+	// From Go 1.27 json.RawMessage is an alias, and reflect reports the
+	// type behind it, encoding/json/jsontext.Value. That package does
+	// not exist before 1.27, so the generated file would stop building
+	// on every earlier toolchain. The alias is the spelling that works
+	// on all of them, and the one the schema was written with.
+	if t == reflect.TypeOf(json.RawMessage(nil)) {
+		imports["encoding/json"] = "json"
+		return "json.RawMessage", nil
+	}
 	if name := t.Name(); name != "" {
 		p := t.PkgPath()
 		if p == "" {

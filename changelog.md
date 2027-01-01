@@ -51,6 +51,8 @@ arguments a hook sees. The rows are the same.
   `Where` fragments and scopes the statements inside them. A raw
   `a OR b` could step around the tenant filter, and a subquery over a
   scoped table was sent without its tenant.
+- `dropsgen -rows` writes `json.RawMessage` on Go 1.27. It wrote
+  `jsontext.Value`, which earlier toolchains do not have.
 
 ## [0.10.1] - 2026-12-30
 

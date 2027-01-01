@@ -94,9 +94,9 @@ mariadb -h 127.0.0.1 -P "$MYPORT_IT" -u root -e "
 	create user if not exists 'drops'@'localhost' identified by 'drops';
 	create user if not exists 'drops'@'127.0.0.1' identified by 'drops';
 	create user if not exists 'drops'@'%' identified by 'drops';
-	grant all on *.* to 'drops'@'localhost';
-	grant all on *.* to 'drops'@'127.0.0.1';
-	grant all on *.* to 'drops'@'%';
+	grant all on *.* to 'drops'@'localhost' with grant option;
+	grant all on *.* to 'drops'@'127.0.0.1' with grant option;
+	grant all on *.* to 'drops'@'%' with grant option;
 	create database if not exists drops;
 	flush privileges;"
 

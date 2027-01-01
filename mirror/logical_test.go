@@ -365,12 +365,17 @@ func TestLogicalSourceReportsMissingKeyColumn(t *testing.T) {
 	defer stop()
 
 	stream.tx(400, row("orders", pg.OpDelete, map[string]any{"other": 1}))
+	stream.tx(410, row("orders", pg.OpInsert, map[string]any{"id": 2}))
+	stream.waitForReads(t, 7)
 	_, _, err := src.Fetch(context.Background(), 10)
 	if err == nil {
 		t.Fatal("expected an error for a missing key column")
 	}
 	if !strings.Contains(err.Error(), "REPLICA IDENTITY") {
 		t.Errorf("error does not point at the cause: %v", err)
+	}
+	if _, commit, retry := src.Fetch(context.Background(), 10); !errors.Is(retry, err) || commit != nil {
+		t.Fatalf("fetch advanced past a failed transaction: %v", retry)
 	}
 }
 

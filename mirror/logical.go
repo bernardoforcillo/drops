@@ -112,6 +112,10 @@ type LogicalSource struct {
 	mu      sync.Mutex
 	runErr  error
 	stopped bool
+
+	// Only the single Fetch consumer accesses this error. A rejected
+	// transaction cannot be read again from the live stream.
+	decodeErr error
 }
 
 // NewLogicalSource wraps a stream as a [Source].
@@ -201,7 +205,14 @@ func (s *LogicalSource) Stop() {
 // but the transaction that reached it is carried entire. A mirror
 // that applied half a transaction would be briefly wrong in a way
 // nothing detects, and no batch size is worth that.
+//
+// Use a single consumer. A decoding error stops further fetches so no
+// later acknowledgement can skip that transaction. Fix the cause and
+// reopen the stream from the last acknowledged position.
 func (s *LogicalSource) Fetch(ctx context.Context, max int) ([]Change, func(context.Context) error, error) {
+	if s.decodeErr != nil {
+		return nil, nil, s.decodeErr
+	}
 	if max <= 0 {
 		max = 1
 	}
@@ -213,6 +224,7 @@ func (s *LogicalSource) Fetch(ctx context.Context, max int) ([]Change, func(cont
 	ackLSN := first.CommitLSN
 	changes, err := s.decode(first)
 	if err != nil {
+		s.decodeErr = err
 		return nil, nil, err
 	}
 
@@ -225,6 +237,7 @@ func (s *LogicalSource) Fetch(ctx context.Context, max int) ([]Change, func(cont
 			}
 			more, err := s.decode(tx)
 			if err != nil {
+				s.decodeErr = err
 				return nil, nil, err
 			}
 			changes = append(changes, more...)

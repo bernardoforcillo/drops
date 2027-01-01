@@ -18,7 +18,8 @@
 //   - [Sink] is where changes go. [NewClickHouseSink] and
 //     [NewQdrantSink] implement it, and [NewDuckDBSink] with
 //     [DeriveDuckDB] mirrors into an embedded DuckDB file instead of
-//     ClickHouse.
+//     ClickHouse. [NewCacheSink] invalidates cached SELECT results for
+//     tables changed by a PostgreSQL logical replication stream.
 //   - [Pump] moves changes from a [Source] to the sinks, in batches,
 //     with the delivery guarantee the source provides.
 //

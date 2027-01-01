@@ -214,7 +214,7 @@ func TestWaitersOutliveTheirLeader(t *testing.T) {
 				defer close(done)
 				defer func() { _ = recover() }()
 				var n int64
-				_ = c.Load(ctx, "k", &n, func(ctx context.Context, _ any) error {
+				_ = c.Load(ctx, "t", "k", &n, func(ctx context.Context, _ any) error {
 					close(leading)
 					fail(ctx)
 					return ctx.Err()
@@ -225,7 +225,7 @@ func TestWaitersOutliveTheirLeader(t *testing.T) {
 			var n int64
 			wait, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
-			err := c.Load(wait, "k", &n, func(_ context.Context, dest any) error { *dest.(*int64) = 7; return nil })
+			err := c.Load(wait, "t", "k", &n, func(_ context.Context, dest any) error { *dest.(*int64) = 7; return nil })
 			if err != nil || n != 7 {
 				t.Errorf("waiter got %d, %v", n, err)
 			}
@@ -240,14 +240,14 @@ func TestAWriteDuringAReadWins(t *testing.T) {
 	c, m := testCache(t)
 	ctx := context.Background()
 	var n int64
-	err := c.Load(ctx, "k", &n, func(_ context.Context, dest any) error {
+	err := c.Load(ctx, "t", "k", &n, func(_ context.Context, dest any) error {
 		*dest.(*int64) = 1
-		c.Delete(ctx, "k")
+		c.Delete(ctx, "t", "k")
 		var after int64
-		if err := c.Load(ctx, "k", &after, func(_ context.Context, dest any) error { *dest.(*int64) = 2; return nil }); err != nil || after != 2 {
+		if err := c.Load(ctx, "t", "k", &after, func(_ context.Context, dest any) error { *dest.(*int64) = 2; return nil }); err != nil || after != 2 {
 			t.Errorf("after the write: %d, %v", after, err)
 		}
-		c.Delete(ctx, "k")
+		c.Delete(ctx, "t", "k")
 		return nil
 	})
 	if err != nil || n != 1 {
@@ -356,11 +356,11 @@ func TestStoreThatFailsRemovesTheOldEntry(t *testing.T) {
 	t.Cleanup(func() { _ = backend.Close() })
 	c := NewResultCache(backend, time.Minute)
 	old, now := 1, 2
-	c.Store(ctx, "k", &old)
+	c.Store(ctx, "t", "k", &old)
 	backend.full = true
-	c.Store(ctx, "k", &now)
+	c.Store(ctx, "t", "k", &now)
 	var got int
-	if err := c.Load(ctx, "k", &got, func(_ context.Context, dest any) error {
+	if err := c.Load(ctx, "t", "k", &got, func(_ context.Context, dest any) error {
 		*dest.(*int) = now
 		return nil
 	}); err != nil || got != now {
@@ -378,4 +378,42 @@ func (c *fullCache) Set(ctx context.Context, key string, value []byte, ttl time.
 		return errors.New("out of memory")
 	}
 	return c.Cache.Set(ctx, key, value, ttl)
+}
+
+func TestCacheStatsTellWhatHappened(t *testing.T) {
+	ctx := context.Background()
+	backend := &fullCache{Cache: memory.New(memory.Options{})}
+	t.Cleanup(func() { _ = backend.Close() })
+	var events []CacheEvent
+	c := NewResultCache(backend, time.Minute).Observe(func(_ context.Context, e CacheEvent) {
+		events = append(events, e)
+		panic("a bad observer does not fail the query")
+	})
+	query := func(c *ResultCache, sql string, args ...any) {
+		t.Helper()
+		var out int
+		if err := c.Query(ctx, Statement{Table: "a", SQL: sql, Args: args}, &out, func(_ context.Context, dest any) error {
+			*dest.(*int) = 1
+			return nil
+		}); err != nil || out != 1 {
+			t.Fatal(out, err)
+		}
+	}
+	query(c, `SELECT 1 FROM "a"`)
+	query(c, `SELECT 1 FROM "a"`)
+	if err := c.InvalidateTable(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	query(c, `SELECT 1 FROM "a"`)
+	query(c, `SELECT 1 FROM "a" WHERE x = $1`, map[string]int{})
+	query(c.Namespace("other"), `SELECT 1 FROM read_csv('a')`)
+	if got := events[len(events)-1]; got.Outcome != CacheMiss || got.Reason != ReasonTopicsUnknown {
+		t.Errorf("unreadable statement: %+v", got)
+	}
+	backend.full = true
+	query(c, `SELECT 2 FROM "a"`)
+	want := CacheCounts{Hits: 1, Misses: 4, Skipped: 1, Failed: 1}
+	if got := c.Stats()["a"]; got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
 }

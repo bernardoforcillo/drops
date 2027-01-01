@@ -648,7 +648,7 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	}
 	var out T
 	if e.fastScan != nil {
-		err := c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+		err := c.Load(ctx, e.table.Name(), e.pkKey(key), &out, func(ctx context.Context, dest any) error {
 			return e.scanOneFast(ctx, db.Select().From(e.table).Where(pred), dest.(*T))
 		})
 		return out, err
@@ -657,7 +657,7 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	// loading a relation, so the strict-loading check would be an
 	// unconditional refusal rather than a signal about this query.
 	// Query(db) is the strict-checked path — see strict.go.
-	err = c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+	err = c.Load(ctx, e.table.Name(), e.pkKey(key), &out, func(ctx context.Context, dest any) error {
 		fb := db.Find(e.table).Where(pred)
 		fb.strict = false
 		return fb.One(ctx, dest)

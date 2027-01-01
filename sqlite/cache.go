@@ -24,7 +24,7 @@ import (
 //
 // Primary-key entries are invalidated by every write that addresses a
 // row by key. Query entries live for the TTL, or until a write touches a
-// topic they declared: see [EntityQuery.DependsOn].
+// table they read or a topic they declared: see [EntityQuery.DependsOn].
 //
 // The two namespaces are not equally safe to fill, and the difference
 // is the tenant. A query entry is keyed by the statement the ctx
@@ -47,8 +47,15 @@ type EntityCache = engine.ResultCache
 // recommended for query-result caching. A nil c attaches nothing.
 func (e *Entity[T]) WithCache(c cache.Cache, ttl time.Duration) *Entity[T] {
 	e.cache = engine.NewResultCache(c, ttl)
+	if c != nil && e.topics == nil {
+		e.topics = engine.NewTopicIndex(c, 0)
+	}
 	return e
 }
+
+// Cache returns the cache [Entity.WithCache] made, nil without one. Its
+// Observe and Stats say what the cache does.
+func (e *Entity[T]) Cache() *EntityCache { return e.cache }
 
 // HasCache reports whether a cache is wired up.
 func (e *Entity[T]) HasCache() bool { return e.cache != nil }
@@ -104,7 +111,7 @@ func (e *Entity[T]) invalidatePK(db *DB, ctx context.Context, keys ...[]any) {
 	for i, k := range keys {
 		names[i] = e.pkKey(k)
 	}
-	db.invalidate(ctx, func(ctx context.Context) { e.cache.Delete(ctx, names...) })
+	db.invalidate(ctx, func(ctx context.Context) { e.cache.Delete(ctx, e.table.Name(), names...) })
 }
 
 // written drops what the cache holds about the row with this key, once a
@@ -151,6 +158,10 @@ func ValueTopic(table, column string, value any) Topic {
 	return engine.ValueTopic(table, column, value)
 }
 
+// TTLOnly declares that no write makes a query's result stale. See
+// [engine.TTLOnly].
+func TTLOnly() Topic { return engine.TTLOnly() }
+
 // NewTopicIndex returns an index over backend. ttl has to outlive the
 // query entries that depend on it; 0 means no expiry.
 func NewTopicIndex(backend cache.Cache, ttl time.Duration) *TopicIndex {
@@ -160,10 +171,10 @@ func NewTopicIndex(backend cache.Cache, ttl time.Duration) *TopicIndex {
 // DependsOn declares the topics whose invalidation must evict this
 // query's cached result.
 //
-// Without it a cached query expires on its TTL and nothing else,
-// which is what [EntityCache] has always done and is often the right
-// trade. With it the entry is also dropped the moment a write touches
-// one of the topics — see [Topic] for how to pick them, and for
+// Without it a query depends on every table it reads, and any write to
+// one of them drops its entry. Declaring topics narrows that: an entry
+// outlives the writes that cannot have changed it. [TTLOnly] drops the
+// dependency altogether. See [engine.Topic] for how to pick them, and for
 // the one rule that keeps it safe: a filtered query declares
 // [UnscopedTopic] plus its [ValueTopic]s, and an unfiltered one
 // declares [TableTopic].
@@ -176,8 +187,8 @@ func NewTopicIndex(backend cache.Cache, ttl time.Duration) *TopicIndex {
 //	    ).
 //	    All(ctx)
 //
-// It has no effect unless the entity has both a cache
-// ([Entity.WithCache]) and an index ([Entity.WithTopics]).
+// It has no effect unless the entity has a cache ([Entity.WithCache]), and
+// a [ValueTopic] needs its column named in [Entity.WithTopics].
 func (q *EntityQuery[T]) DependsOn(topics ...Topic) *EntityQuery[T] {
 	q.deps = append(q.deps, topics...)
 	return q
@@ -218,7 +229,7 @@ func (e *Entity[T]) invalidateTopics(db *DB, ctx context.Context, before, after 
 		return
 	}
 	db.invalidate(ctx, func(ctx context.Context) {
-		_ = e.topics.InvalidateRow(ctx, e.table.Name(), before, after, e.topicCols...)
+		e.cache.Failed(ctx, e.table.Name(), e.topics.InvalidateRow(ctx, e.table.Name(), before, after, e.topicCols...))
 	})
 }
 
@@ -266,7 +277,7 @@ func (e *Entity[T]) invalidateTopicsConservatively(db *DB, ctx context.Context) 
 		return
 	}
 	db.invalidate(ctx, func(ctx context.Context) {
-		_ = e.topics.InvalidateTable(ctx, e.table.Name())
+		e.cache.Failed(ctx, e.table.Name(), e.topics.InvalidateTable(ctx, e.table.Name()))
 	})
 }
 
@@ -289,8 +300,8 @@ func (e *Entity[T]) attachCache(sel *SelectBuilder, deps []Topic) {
 //	        engine.ValueTopic("orders", "customer_id", id)).
 //	    All(ctx, &orders)
 //
-// topics say which writes make the result stale; without any it lives
-// for the cache's TTL. See [engine.ResultCache.Invalidate].
+// topics say which writes make the result stale. Without any they are the
+// tables the statement reads; with [engine.TTLOnly] it lives for the TTL. See [engine.ResultCache.Invalidate].
 //
 // It covers All and One. The key is made from the statement this request
 // sends, its filters included, so two tenants never share an entry. What

@@ -309,36 +309,41 @@ func TestEntityQueryDependsOnInvalidation(t *testing.T) {
 	}
 }
 
-// Without DependsOn the behaviour is what it always was: TTL only.
-func TestEntityQueryWithoutDependsOnIsTTLOnly(t *testing.T) {
-	idx, backend := newIndex(t)
-	drv := &countingRowsDriver{}
-	db := pg.New(drv)
-	ctx := context.Background()
-
-	orders := pg.NewTable("orders")
-	pg.Add(orders, pg.BigSerial("id").PrimaryKey())
-	pg.Add(orders, pg.BigInt("customer_id").NotNull())
-
-	ent := pg.NewEntity[topicOrder](orders).
-		WithCache(backend, time.Hour).
-		WithTopics(idx, "customer_id")
-
-	for i := 0; i < 2; i++ {
-		if _, err := ent.Query(db).All(ctx); err != nil {
+// A query that declares nothing depends on the tables it reads. TTLOnly
+// is how it says that it does not.
+func TestEntityQueryWithoutDependsOnFollowsItsTables(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		deps []pg.Topic
+		want int
+	}{{"nothing declared", nil, 2}, {"TTLOnly", []pg.Topic{pg.TTLOnly()}, 1}} {
+		backend := memory.New(memory.Options{})
+		t.Cleanup(func() { _ = backend.Close() })
+		drv := &countingRowsDriver{}
+		db := pg.New(drv)
+		ctx := context.Background()
+		orders := pg.NewTable("orders")
+		pg.Add(orders, pg.BigSerial("id").PrimaryKey())
+		pg.Add(orders, pg.BigInt("customer_id").NotNull())
+		// WithCache is enough: no index to attach.
+		ent := pg.NewEntity[topicOrder](orders).WithCache(backend, time.Hour)
+		read := func() {
+			t.Helper()
+			if _, err := ent.Query(db).DependsOn(tt.deps...).All(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read()
+		read()
+		if drv.queries != 1 {
+			t.Fatalf("%s: driver hits: %d, want 1", tt.name, drv.queries)
+		}
+		if _, err := ent.Delete(db, ctx, int64(1)); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if drv.queries != 1 {
-		t.Fatalf("driver hits: %d, want 1", drv.queries)
-	}
-	if err := idx.InvalidateTable(ctx, "orders"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ent.Query(db).All(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if drv.queries != 1 {
-		t.Errorf("a query that declared nothing was evicted anyway (driver hits: %d)", drv.queries)
+		read()
+		if drv.queries != tt.want {
+			t.Errorf("%s: after a write: driver hits: %d, want %d", tt.name, drv.queries, tt.want)
+		}
 	}
 }

@@ -21,6 +21,8 @@ once a 1.0 is cut.
   dialects: any SELECT can be answered from a `cache.Cache` and
   invalidated by topic. The entity caches are built on it. See
   [caching](docs/caching.md#any-select-on-any-dialect).
+- `ResultCache.Stats` and `ResultCache.Observe`: hits, misses and backend
+  failures by table. `Entity.Cache` returns an entity's.
 - `mysql`, `sqlite`: `WithTopics` and `DependsOn` on entities, as on
   PostgreSQL.
 - `mysql`, `sqlite`: `FindBuilder.WithRel` filters, sorts and caps an
@@ -50,6 +52,10 @@ arguments a hook sees. The rows are the same.
   different sizes share a prepared statement.
 - The topic types moved to `drops/engine`. `pg.Topic`, `pg.TopicIndex`
   and their constructors still work.
+- A cached query that declares no topics depends on the tables it reads,
+  and `WithCache` alone is enough for an entity's writes to drop it. It
+  used to live for the TTL, which `engine.TTLOnly` still gives. A cached
+  read and a write each cost one more trip to the cache.
 - Cached reads in a transaction go to the database, and nothing they read
   is stored.
 - `mysql`, `sqlite`: `Create` and `Update` remove the cached row instead

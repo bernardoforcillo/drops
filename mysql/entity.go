@@ -363,7 +363,7 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	// PK namespace has no room for the scope, so an entry written for
 	// one tenant would answer another's Get.
 	if c := e.cacheFor(db); c != nil && !e.hasRowScope() {
-		err := c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+		err := c.Load(ctx, e.table.Name(), e.pkKey(key), &out, func(ctx context.Context, dest any) error {
 			return db.Select(e.selectCols()...).From(e.table).Where(pred).One(ctx, dest)
 		})
 		return out, err

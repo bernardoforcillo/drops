@@ -382,7 +382,7 @@ func (e *Entity[T]) Get(db *DB, ctx context.Context, key ...any) (T, error) {
 	// eventually disagree, and the way they disagree is that one of
 	// them stops being applied to a path somebody added later.
 	if c := e.cacheFor(db); c != nil && !e.hasRowScope() {
-		err := c.Load(ctx, e.pkKey(key), &out, func(ctx context.Context, dest any) error {
+		err := c.Load(ctx, e.table.Name(), e.pkKey(key), &out, func(ctx context.Context, dest any) error {
 			return db.Select(e.selectCols()...).From(e.table).Where(pred).One(ctx, dest)
 		})
 		return out, err

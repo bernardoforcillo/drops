@@ -20,13 +20,14 @@ import (
 // always its own copy.
 //
 // A backend that fails is skipped: the query runs, and no error is
-// reported. A nil *ResultCache caches nothing, so caching can be turned
+// returned. [ResultCache.Observe] and [ResultCache.Stats] tell. A nil *ResultCache caches nothing, so caching can be turned
 // off where the cache is built rather than at every query.
 type ResultCache struct {
 	backend cache.Cache
 	ttl     time.Duration
 	prefix  string
 	topics  *TopicIndex
+	obs     *observer
 
 	mu    sync.Mutex
 	calls map[string]*call
@@ -39,7 +40,8 @@ func NewResultCache(backend cache.Cache, ttl time.Duration) *ResultCache {
 	if backend == nil {
 		return nil
 	}
-	return &ResultCache{backend: backend, ttl: ttl, topics: NewTopicIndex(backend, 0), calls: map[string]*call{}}
+	return &ResultCache{backend: backend, ttl: ttl, topics: NewTopicIndex(backend, 0), calls: map[string]*call{},
+		obs: &observer{counts: map[string]*CacheCounts{}}}
 }
 
 // Namespace returns a cache over the same backend whose keys do not meet
@@ -52,7 +54,7 @@ func (c *ResultCache) Namespace(name string) *ResultCache {
 	}
 	out := NewResultCache(c.backend, c.ttl)
 	out.prefix = c.prefix + name + "/"
-	out.topics = c.topics
+	out.topics, out.obs = c.topics, c.obs
 	return out
 }
 
@@ -82,8 +84,9 @@ type Statement struct {
 	SQL   string
 	Args  []any
 
-	// Topics are what the result depends on. Without any, the result
-	// lives until the cache's TTL.
+	// Topics are what the result depends on. Without any they are the
+	// tables [TablesIn] finds in SQL, and when it cannot tell the result
+	// lives until the cache's TTL. [TTLOnly] asks for that.
 	Topics []Topic
 	// Index keeps the generations of Topics; nil is the cache's own.
 	Index *TopicIndex
@@ -101,23 +104,42 @@ func (c *ResultCache) Query(ctx context.Context, st Statement, dest any, read fu
 	}
 	key, ok := ResultKey(st.Table, st.SQL, st.Args)
 	if !ok {
+		c.emit(ctx, CacheEvent{Table: st.Table, Outcome: CacheSkipped, Reason: ReasonArgument})
 		return read(ctx, dest)
 	}
 	key += ":" + shapeOf(t.Elem()).id[:16]
-	if len(st.Topics) > 0 {
+	topics, reason := st.Topics, ""
+	if len(topics) == 0 {
+		if tables, ok := TablesIn(st.SQL); ok {
+			for _, table := range tables {
+				topics = append(topics, TableTopic(table))
+			}
+		} else {
+			reason = ReasonTopicsUnknown
+		}
+	}
+	declared := topics[:0:0]
+	for _, t := range topics {
+		if t.kind != kindTTL {
+			declared = append(declared, t)
+		}
+	}
+	if len(declared) > 0 {
 		index := st.Index
 		if index == nil {
 			index = c.topics
 		}
-		stamp, err := index.Stamp(ctx, st.Topics...)
+		stamp, err := index.Stamp(ctx, declared...)
 		if err != nil {
 			// Serving from a key whose freshness cannot be
 			// established is worse than not caching.
+			c.Failed(ctx, st.Table, err)
+			c.emit(ctx, CacheEvent{Table: st.Table, Outcome: CacheSkipped, Reason: ReasonBackend})
 			return read(ctx, dest)
 		}
 		key += ":" + stamp
 	}
-	return c.Load(ctx, key, dest, read)
+	return c.load(ctx, st.Table, key, reason, dest, read)
 }
 
 // call is one read in progress, shared by everyone who asked for its key
@@ -137,8 +159,13 @@ type call struct {
 	stale bool
 }
 
-// Load is [ResultCache.Query] for a key the caller chose.
-func (c *ResultCache) Load(ctx context.Context, key string, dest any, read func(ctx context.Context, dest any) error) error {
+// Load is [ResultCache.Query] for a key the caller chose. table is for
+// [CacheEvent].
+func (c *ResultCache) Load(ctx context.Context, table, key string, dest any, read func(ctx context.Context, dest any) error) error {
+	return c.load(ctx, table, key, "", dest, read)
+}
+
+func (c *ResultCache) load(ctx context.Context, table, key, reason string, dest any, read func(ctx context.Context, dest any) error) error {
 	dv := reflect.ValueOf(dest)
 	if c == nil || dv.Kind() != reflect.Pointer || dv.IsNil() {
 		return read(ctx, dest)
@@ -152,10 +179,11 @@ func (c *ResultCache) Load(ctx context.Context, key string, dest any, read func(
 			running = &call{done: make(chan struct{}), typ: t}
 			c.calls[key] = running
 			c.mu.Unlock()
-			return c.lead(ctx, key, running, dv.Elem(), read)
+			return c.lead(ctx, CacheEvent{Table: table, Reason: reason}, key, running, dv.Elem(), read)
 		}
 		c.mu.Unlock()
 		if running.typ != t {
+			c.emit(ctx, CacheEvent{Table: table, Outcome: CacheMiss, Reason: reason})
 			return read(ctx, dest)
 		}
 		select {
@@ -165,17 +193,19 @@ func (c *ResultCache) Load(ctx context.Context, key string, dest any, read func(
 		}
 		switch {
 		case running.lone:
+			c.emit(ctx, CacheEvent{Table: table, Outcome: CacheSkipped, Reason: ReasonEncoding})
 			return read(ctx, dest)
 		case !running.solved:
 			continue
 		case running.err != nil:
 			return running.err
 		}
+		c.emit(ctx, CacheEvent{Table: table, Outcome: CacheShared, Reason: reason})
 		return decodeResult(running.data, dv.Elem())
 	}
 }
 
-func (c *ResultCache) lead(ctx context.Context, key string, run *call, dest reflect.Value, read func(context.Context, any) error) error {
+func (c *ResultCache) lead(ctx context.Context, event CacheEvent, key string, run *call, dest reflect.Value, read func(context.Context, any) error) error {
 	// Deferred so that a panicking read releases those waiting on it.
 	defer func() {
 		c.mu.Lock()
@@ -189,30 +219,41 @@ func (c *ResultCache) lead(ctx context.Context, key string, run *call, dest refl
 	data, err := c.backend.Get(ctx, key)
 	if err == nil && decodeResult(data, dest) == nil {
 		run.data, run.solved = data, true
+		event.Outcome = CacheHit
+		c.emit(ctx, event)
 		return nil
 	}
 	reachable := err == nil || errors.Is(err, cache.ErrNotFound)
+	if !reachable {
+		c.Failed(ctx, event.Table, err)
+	}
+	event.Outcome = CacheMiss
 
 	fresh := reflect.New(run.typ)
 	if err := read(ctx, fresh.Interface()); err != nil {
 		// The leader's own deadline says nothing about the others.
 		run.err, run.solved = err, ctx.Err() == nil
+		c.emit(ctx, event)
 		return err
 	}
 	dest.Set(fresh.Elem())
 	data, err = encodeResult(fresh.Elem())
 	if err != nil {
 		run.lone = true
+		event.Outcome, event.Reason = CacheSkipped, ReasonEncoding
+		c.emit(ctx, event)
 		return nil
 	}
+	c.emit(ctx, event)
 	run.data, run.solved = data, true
 	if !reachable || c.isStale(run) {
 		return nil
 	}
-	_ = c.backend.Set(ctx, key, data, c.ttl)
+	c.Failed(ctx, event.Table, c.backend.Set(ctx, key, data, c.ttl))
 	if c.isStale(run) {
 		// Written between the check and the Set.
-		_, _ = c.backend.Delete(ctx, key)
+		_, err := c.backend.Delete(ctx, key)
+		c.Failed(ctx, event.Table, err)
 	}
 	return nil
 }
@@ -238,27 +279,29 @@ func (c *ResultCache) forget(keys []string) {
 
 // Store puts v, a pointer to a value, under key. A value that cannot be
 // stored removes the entry instead of leaving the old one.
-func (c *ResultCache) Store(ctx context.Context, key string, v any) {
+func (c *ResultCache) Store(ctx context.Context, table, key string, v any) {
 	if c == nil {
 		return
 	}
 	data, err := encodeResult(reflect.ValueOf(v).Elem())
 	if err != nil {
-		c.Delete(ctx, key)
+		c.Delete(ctx, table, key)
 		return
 	}
 	key = backendKey(c.prefix + key)
 	c.forget([]string{key})
-	if c.backend.Set(ctx, key, data, c.ttl) != nil {
+	if err := c.backend.Set(ctx, key, data, c.ttl); err != nil {
+		c.Failed(ctx, table, err)
 		// Too large for the backend, or it is out of memory. Either way
 		// the old entry may still be there.
-		_, _ = c.backend.Delete(ctx, key)
+		_, err = c.backend.Delete(ctx, key)
+		c.Failed(ctx, table, err)
 	}
 }
 
 // Delete removes keys. Like every write to the cache it is best effort:
 // an entry that could not be removed lives until its TTL.
-func (c *ResultCache) Delete(ctx context.Context, keys ...string) {
+func (c *ResultCache) Delete(ctx context.Context, table string, keys ...string) {
 	if c == nil || len(keys) == 0 {
 		return
 	}
@@ -267,7 +310,8 @@ func (c *ResultCache) Delete(ctx context.Context, keys ...string) {
 		full[i] = backendKey(c.prefix + k)
 	}
 	c.forget(full)
-	_, _ = c.backend.Delete(ctx, full...)
+	_, err := c.backend.Delete(ctx, full...)
+	c.Failed(ctx, table, err)
 }
 
 // InTransaction reports whether drv is a transaction. Queries on one

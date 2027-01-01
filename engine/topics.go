@@ -122,7 +122,13 @@ const (
 	kindTable topicKind = iota
 	kindUnscoped
 	kindValue
+	kindTTL
 )
+
+// TTLOnly declares that a query depends on nothing: no write makes its
+// result stale, and it lives for the cache's TTL. It saves the lookup of
+// the topics a query without any is given.
+func TTLOnly() Topic { return Topic{kind: kindTTL} }
 
 // TableTopic returns the topic every change to table touches.
 func TableTopic(table string) Topic {

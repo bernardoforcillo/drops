@@ -179,12 +179,19 @@ func cachedReadsPG(t *testing.T, backend cache.Cache) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				derived, err := ent.Query(db).Where(owner.Eq(who)).OrderBy(id.Asc()).Limit(50).All(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(derived)+len(want) > 0 && !reflect.DeepEqual(derived, want) {
+					t.Errorf("%s: owner %d, nothing declared: got %+v, want %+v", step, who, derived, want)
+				}
 				if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
 					t.Errorf("%s: owner %d: got %+v, want %+v", step, who, got, want)
 				}
 			}
 			var got, want []cachedItem
-			if err := db.Select().From(tbl).OrderBy(id.Asc()).Cached(results, engine.TableTopic(name)).All(ctx, &got); err != nil {
+			if err := db.Select().From(tbl).OrderBy(id.Asc()).Cached(results).All(ctx, &got); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Select().From(tbl).OrderBy(id.Asc()).All(ctx, &want); err != nil {
@@ -252,7 +259,7 @@ func cachedReadsPG(t *testing.T, backend cache.Cache) {
 			t.Fatal(err)
 		}
 		var all []cachedItem
-		must(db.Select().From(tbl).OrderBy(id.Asc()).Cached(results, engine.TableTopic(name)).All(ctx, &all))
+		must(db.Select().From(tbl).OrderBy(id.Asc()).Cached(results).All(ctx, &all))
 	}
 	_, err = ent.CreateMany(db, ctx, []cachedItem{{ID: 20, Owner: num(7)}})
 	must(err)
@@ -314,12 +321,19 @@ func cachedReadsMySQL(t *testing.T, backend cache.Cache) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				derived, err := ent.Query(db).Where(owner.Eq(who)).OrderBy(id.Asc()).Limit(50).All(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(derived)+len(want) > 0 && !reflect.DeepEqual(derived, want) {
+					t.Errorf("%s: owner %d, nothing declared: got %+v, want %+v", step, who, derived, want)
+				}
 				if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
 					t.Errorf("%s: owner %d: got %+v, want %+v", step, who, got, want)
 				}
 			}
 			var got, want []cachedItem
-			if err := db.Select().From(tbl).OrderBy(id.Asc()).Cached(results, engine.TableTopic(name)).All(ctx, &got); err != nil {
+			if err := db.Select().From(tbl).OrderBy(id.Asc()).Cached(results).All(ctx, &got); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Select().From(tbl).OrderBy(id.Asc()).All(ctx, &want); err != nil {
@@ -387,7 +401,7 @@ func cachedReadsMySQL(t *testing.T, backend cache.Cache) {
 			t.Fatal(err)
 		}
 		var all []cachedItem
-		must(db.Select().From(tbl).OrderBy(id.Asc()).Cached(results, engine.TableTopic(name)).All(ctx, &all))
+		must(db.Select().From(tbl).OrderBy(id.Asc()).Cached(results).All(ctx, &all))
 	}
 	_, err = ent.CreateMany(db, ctx, []cachedItem{{ID: 20, Owner: num(7)}})
 	must(err)
@@ -450,12 +464,19 @@ func cachedReadsSQLite(t *testing.T, backend cache.Cache) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				derived, err := ent.Query(db).Where(owner.Eq(who)).OrderBy(id.Asc()).Limit(50).All(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(derived)+len(want) > 0 && !reflect.DeepEqual(derived, want) {
+					t.Errorf("%s: owner %d, nothing declared: got %+v, want %+v", step, who, derived, want)
+				}
 				if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
 					t.Errorf("%s: owner %d: got %+v, want %+v", step, who, got, want)
 				}
 			}
 			var got, want []cachedItem
-			if err := db.Select().From(tbl).OrderBy(id.Asc()).Cached(results, engine.TableTopic(name)).All(ctx, &got); err != nil {
+			if err := db.Select().From(tbl).OrderBy(id.Asc()).Cached(results).All(ctx, &got); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Select().From(tbl).OrderBy(id.Asc()).All(ctx, &want); err != nil {
@@ -516,7 +537,7 @@ func cachedReadsSQLite(t *testing.T, backend cache.Cache) {
 			t.Fatal(err)
 		}
 		var all []cachedItem
-		must(db.Select().From(tbl).OrderBy(id.Asc()).Cached(results, engine.TableTopic(name)).All(ctx, &all))
+		must(db.Select().From(tbl).OrderBy(id.Asc()).Cached(results).All(ctx, &all))
 	}
 	_, err = ent.CreateMany(db, ctx, []cachedItem{{ID: 20, Owner: num(7)}})
 	must(err)

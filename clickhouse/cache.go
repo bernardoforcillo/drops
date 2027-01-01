@@ -16,8 +16,8 @@ import (
 //	        engine.ValueTopic("orders", "customer_id", id)).
 //	    All(ctx, &orders)
 //
-// topics say which writes make the result stale; without any it lives
-// for the cache's TTL. See [engine.ResultCache.Invalidate].
+// topics say which writes make the result stale. Without any they are the
+// tables the statement reads; with [engine.TTLOnly] it lives for the TTL. See [engine.ResultCache.Invalidate].
 //
 // It covers All, One and Count. The key is made from the statement this request
 // sends, its filters included, so two tenants never share an entry. What

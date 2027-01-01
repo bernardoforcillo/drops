@@ -89,7 +89,9 @@ err = results.InvalidateTable(ctx, "orders")
 
 - It covers `All`, `One` and, where the builder has it, `Count`. On
   DuckDB the methods are `Scan` and `ScanOne`.
-- [Topics](#topics) are optional. Without any, a result lives for the TTL.
+- [Topics](#topics) are optional. Without any, a result depends on every
+  table the statement reads, and a write to one of them drops it.
+  `engine.TTLOnly()` turns that off and saves a lookup.
 - The key is made from the statement the request sends, with its tenant
   and other filters in it. Two tenants never share an entry.
 - Concurrent misses run one query, and every caller gets its own rows.
@@ -238,15 +240,38 @@ If the backend cannot answer, the query is **not** served from cache
 and falls through to the database. Serving from a key whose freshness
 cannot be established is the one outcome worse than not caching.
 
-## Why the topics are declared, not derived
+## What a query depends on when it declares nothing
 
-drops cannot always read them off the query. A `drops.Raw` fragment or an
-`ExprFunc` only writes SQL, and nothing says which rows it looks at.
+On every table it reads: joined, in a subquery, or in hand-written SQL.
+drops takes the names from the statement's text. That is always safe and
+never precise, so declare topics where writes to a busy table evict too
+much.
 
-The failure modes settle it anyway. A derivation that quietly missed a
-predicate would produce a cache that serves stale rows and reports
-nothing. A declaration that is too broad produces extra misses —
-visible in a hit rate, harmless in a result.
+Three things it cannot see:
+
+- **What a view or a database function reads.** Declare the topics of the
+  tables underneath.
+- **Table functions, files, comments and backslashes in a string.** The
+  result then lives for the TTL, and its events carry
+  `engine.ReasonTopicsUnknown`.
+- **Writes that announce nothing.** Entities with `WithCache` announce
+  theirs. Anything else
+  [owes the cache a call](#anything-that-bypasses-the-entity-layer-owes-the-cache-a-call).
+
+## Seeing what the cache does
+
+```go
+results.Stats()["orders"] // {Hits:950 Misses:40 Shared:10 Skipped:0 Failed:0}
+
+results.Observe(func(ctx context.Context, e engine.CacheEvent) {
+    cacheEvents.WithLabelValues(e.Table, e.Outcome.String()).Inc()
+})
+```
+
+A cache that fails does not fail the query, so this is the only place it
+shows. `Failed` on a write means that an entry may be stale until its
+TTL. `Skipped` means that the result cannot be cached, and `Reason` says
+why. On an entity, `Orders.Cache()` has the same two methods.
 
 ## Writes are precise in one direction only
 

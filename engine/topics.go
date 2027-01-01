@@ -401,7 +401,7 @@ func topicKeys(topics []Topic) []string {
 	seen := make(map[string]struct{}, len(topics))
 	keys := make([]string, 0, len(topics))
 	for _, t := range topics {
-		k := t.String()
+		k := backendKey(t.String())
 		if _, dup := seen[k]; dup {
 			continue
 		}

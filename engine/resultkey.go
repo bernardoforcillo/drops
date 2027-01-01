@@ -146,3 +146,23 @@ func hashValue(h hash.Hash, v reflect.Value, depth int) bool {
 	}
 	return true
 }
+
+// maxPlainKey leaves room for a prefix the backend adds: Memcached
+// refuses a key of more than 250 bytes, prefix included.
+const maxPlainKey = 150
+
+// backendKey is key in a form every backend accepts. One that Memcached
+// would refuse, for its length or for a space in it, is replaced by its
+// hash. A refused key is worse than a miss: it fails the whole Delete it
+// is part of, and the entries beside it stay.
+func backendKey(key string) string {
+	plain := len(key) <= maxPlainKey
+	for i := 0; plain && i < len(key); i++ {
+		plain = key[i] > ' ' && key[i] != 0x7f
+	}
+	if plain {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "drops:#" + hex.EncodeToString(sum[:])
+}

@@ -3,18 +3,26 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bernardoforcillo/drops"
+	"github.com/bernardoforcillo/drops/cache"
+	"github.com/bernardoforcillo/drops/cache/memcached"
 	"github.com/bernardoforcillo/drops/cache/memory"
+	"github.com/bernardoforcillo/drops/cache/objectstore"
+	"github.com/bernardoforcillo/drops/cache/redis"
+	"github.com/bernardoforcillo/drops/cache/tiered"
 	"github.com/bernardoforcillo/drops/duckdb"
 	"github.com/bernardoforcillo/drops/engine"
 	"github.com/bernardoforcillo/drops/integration"
 	"github.com/bernardoforcillo/drops/mysql"
 	"github.com/bernardoforcillo/drops/pg"
 	"github.com/bernardoforcillo/drops/sqlite"
+	"github.com/bernardoforcillo/drops/storage"
 )
 
 // The cache has to be invisible: whatever was written, and however, a
@@ -32,7 +40,100 @@ func num(n int64) *int64 { return &n }
 
 var errUndo = errors.New("undo")
 
+// onEveryBackend runs story against each cache drops ships that can be
+// reached from here. Entries of earlier runs are kept apart by a prefix.
+func onEveryBackend(t *testing.T, story func(*testing.T, cache.Cache)) {
+	prefix := fmt.Sprintf("/%d/", time.Now().UnixNano())
+	openRedis := func(t *testing.T) cache.Cache {
+		return redis.New(redis.Options{Addr: integration.DSN(t, integration.EnvRedis), KeyPrefix: t.Name() + prefix})
+	}
+	for _, b := range []struct {
+		name string
+		open func(*testing.T) cache.Cache
+	}{
+		{"memory", func(*testing.T) cache.Cache { return memory.New(memory.Options{}) }},
+		{"redis", openRedis},
+		{"memcached", func(t *testing.T) cache.Cache {
+			c, err := memcached.New(memcached.Options{Addr: integration.DSN(t, integration.EnvMemcached), KeyPrefix: t.Name() + prefix})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}},
+		{"tiered", func(t *testing.T) cache.Cache {
+			return tiered.New(tiered.Options{L1: memory.New(memory.Options{}), L2: openRedis(t), L1TTL: time.Minute})
+		}},
+		{"objectstore", func(t *testing.T) cache.Cache {
+			files, err := storage.OpenFiles(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := objectstore.New(files, "cache")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}},
+	} {
+		t.Run(b.name, func(t *testing.T) {
+			c := b.open(t)
+			t.Cleanup(func() { _ = c.Close() })
+			if err := c.Ping(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			story(t, c)
+		})
+	}
+}
+
+// A backend may refuse a key for what is in it. Topics carry the
+// caller's values, so they have to work whatever those are.
+func TestTopicsTakeAnyValueOnEveryBackend(t *testing.T) {
+	onEveryBackend(t, func(t *testing.T, backend cache.Cache) {
+		ctx := context.Background()
+		for _, value := range []string{"plain", "New York", "a\nb", "", "città", strings.Repeat("x", 300)} {
+			results := engine.NewResultCache(backend, time.Minute).Namespace("my app " + value)
+			stored, reads := 1, 0
+			read := func(topic engine.Topic) int {
+				t.Helper()
+				var out int
+				if err := results.Query(ctx, engine.Statement{Table: "my towns", SQL: topic.String(), Topics: []engine.Topic{topic}}, &out,
+					func(_ context.Context, dest any) error {
+						reads++
+						*dest.(*int) = stored
+						return nil
+					}); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			topics := []engine.Topic{engine.TableTopic("my towns"), engine.ValueTopic("my towns", "city", value)}
+			for i := 0; i < 2; i++ {
+				for _, topic := range topics {
+					read(topic)
+				}
+			}
+			if reads != len(topics) {
+				t.Errorf("%.10q: %d reads, want %d: it was not cached", value, reads, len(topics))
+			}
+			stored = 2
+			if err := engine.NewTopicIndex(backend, 0).InvalidateRow(ctx, "my towns", map[string]any{"city": value}, nil, "city"); err != nil {
+				t.Errorf("%.10q: %v", value, err)
+			}
+			for _, topic := range topics {
+				if got := read(topic); got != 2 {
+					t.Errorf("%.10q: %s is stale", value, topic)
+				}
+			}
+		}
+	})
+}
+
 func TestPGCachedReadsFollowTheWrites(t *testing.T) {
+	onEveryBackend(t, cachedReadsPG)
+}
+
+func cachedReadsPG(t *testing.T, backend cache.Cache) {
 	db := openPG(t)
 	ctx := context.Background()
 	name := integration.UniqueName(t, "cached")
@@ -44,8 +145,6 @@ func TestPGCachedReadsFollowTheWrites(t *testing.T) {
 	dropPG(t, db, tbl)
 	execPG(t, db, pg.CreateTable(tbl))
 
-	backend := memory.New(memory.Options{})
-	t.Cleanup(func() { _ = backend.Close() })
 	queries := 0
 	db = db.WithHook(func(_ context.Context, e drops.QueryEvent) {
 		if e.Kind == "query" {
@@ -166,6 +265,10 @@ func TestPGCachedReadsFollowTheWrites(t *testing.T) {
 }
 
 func TestMySQLCachedReadsFollowTheWrites(t *testing.T) {
+	onEveryBackend(t, cachedReadsMySQL)
+}
+
+func cachedReadsMySQL(t *testing.T, backend cache.Cache) {
 	db := openMySQL(t)
 	ctx := context.Background()
 	name := integration.UniqueName(t, "cached")
@@ -177,8 +280,6 @@ func TestMySQLCachedReadsFollowTheWrites(t *testing.T) {
 	dropMySQL(t, db, tbl)
 	execMySQL(t, db, mysql.CreateTable(tbl))
 
-	backend := memory.New(memory.Options{})
-	t.Cleanup(func() { _ = backend.Close() })
 	queries := 0
 	db = db.WithHook(func(_ context.Context, e drops.QueryEvent) {
 		if e.Kind == "query" {
@@ -299,6 +400,10 @@ func TestMySQLCachedReadsFollowTheWrites(t *testing.T) {
 }
 
 func TestSQLiteCachedReadsFollowTheWrites(t *testing.T) {
+	onEveryBackend(t, cachedReadsSQLite)
+}
+
+func cachedReadsSQLite(t *testing.T, backend cache.Cache) {
 	db := openSQLite(t)
 	ctx := context.Background()
 	name := integration.UniqueName(t, "cached")
@@ -311,8 +416,6 @@ func TestSQLiteCachedReadsFollowTheWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	backend := memory.New(memory.Options{})
-	t.Cleanup(func() { _ = backend.Close() })
 	queries := 0
 	db = db.WithHook(func(_ context.Context, e drops.QueryEvent) {
 		if e.Kind == "query" {

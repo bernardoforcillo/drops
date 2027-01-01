@@ -36,6 +36,8 @@
 //	  DROPS_MYSQL_DSN='drops:drops@tcp(localhost:3307)/drops?parseTime=true' \
 //	  DROPS_CLICKHOUSE_DSN='clickhouse://localhost:9001/default' \
 //	  DROPS_QDRANT_URL='http://localhost:6334' \
+//	  DROPS_REDIS_ADDR='localhost:6380' \
+//	  DROPS_MEMCACHED_ADDR='localhost:11212' \
 //	  go test ./...
 //
 // Skipping rather than failing is deliberate: a contributor without

@@ -348,3 +348,34 @@ func BenchmarkResultCacheHit(b *testing.B) {
 		}
 	}
 }
+
+// A backend that refuses a write can still hold what was there before.
+func TestStoreThatFailsRemovesTheOldEntry(t *testing.T) {
+	ctx := context.Background()
+	backend := &fullCache{Cache: memory.New(memory.Options{})}
+	t.Cleanup(func() { _ = backend.Close() })
+	c := NewResultCache(backend, time.Minute)
+	old, now := 1, 2
+	c.Store(ctx, "k", &old)
+	backend.full = true
+	c.Store(ctx, "k", &now)
+	var got int
+	if err := c.Load(ctx, "k", &got, func(_ context.Context, dest any) error {
+		*dest.(*int) = now
+		return nil
+	}); err != nil || got != now {
+		t.Errorf("got %d, %v; want %d", got, err, now)
+	}
+}
+
+type fullCache struct {
+	cache.Cache
+	full bool
+}
+
+func (c *fullCache) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if c.full {
+		return errors.New("out of memory")
+	}
+	return c.Cache.Set(ctx, key, value, ttl)
+}

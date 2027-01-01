@@ -98,6 +98,14 @@ err = results.InvalidateTable(ctx, "orders")
 - A result that could not be stored without losing part of it is not
   stored: a field type with unexported state and no `MarshalBinary` is
   the usual case. The query then runs every time.
+- Any `cache.Cache` works. The cached reads of every dialect are tested
+  on real Redis and Memcached servers, in memory, tiered, and on disk.
+- With `cache/tiered` and more than one process, set `L1TTL` to a few
+  seconds. An invalidation clears the shared tier and the local one, not
+  the local tier of other processes: they can serve the old result for
+  `L1TTL`, and without one until the entry's own TTL.
+- Workers KV propagates a write in about a minute, so topics are no
+  faster than that there.
 - The key does not know which database it ran on. When two databases
   share a backend, give each a `results.Namespace("name")`.
 

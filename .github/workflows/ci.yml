@@ -162,6 +162,15 @@ jobs:
       qdrant:
         image: qdrant/qdrant:v1.12.1
         ports: ['6334:6333']
+      redis:
+        image: redis:7-alpine
+        ports: ['6380:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      memcached:
+        image: memcached:1.6-alpine
+        ports: ['11212:11211']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -194,6 +203,8 @@ jobs:
           DROPS_MYSQL_DSN: drops:drops@tcp(localhost:3307)/drops?parseTime=true&multiStatements=true
           DROPS_CLICKHOUSE_DSN: clickhouse://localhost:9001/default
           DROPS_QDRANT_URL: http://localhost:6334
+          DROPS_REDIS_ADDR: localhost:6380
+          DROPS_MEMCACHED_ADDR: localhost:11212
           # A DSN present but a server unreachable must fail rather than
           # skip: a silently skipped integration job is worse than none,
           # because it reports green.

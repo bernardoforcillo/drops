@@ -76,6 +76,13 @@ arguments a hook sees. The rows are the same.
   key.
 - Callers waiting for the same cached read shared its rows, failed when
   the first of them was cancelled, and blocked for good if it panicked.
+- `cache/memcached`: with a `KeyPrefix`, `GetMulti` returned keys with the
+  prefix on, so queries that declare topics were never answered from the
+  cache. Code that looked entries up by the prefixed key has to drop it.
+- `cache/memcached`: a key too long only with its prefix is refused with
+  `cache.ErrInvalidKey` instead of being sent.
+- On Memcached, invalidating a topic whose value had a space in it or was
+  very long failed, for the whole table.
 - `pg`: `EntityQuery.One` with a fast scanner sent the query without a
   `LIMIT 1`.
 - `duckdb`: `And`, `Or` and `Not` bracket a caller's fragment.

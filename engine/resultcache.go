@@ -144,7 +144,7 @@ func (c *ResultCache) Load(ctx context.Context, key string, dest any, read func(
 		return read(ctx, dest)
 	}
 	t := dv.Type().Elem()
-	key = c.prefix + key
+	key = backendKey(c.prefix + key)
 	for {
 		c.mu.Lock()
 		running := c.calls[key]
@@ -247,9 +247,13 @@ func (c *ResultCache) Store(ctx context.Context, key string, v any) {
 		c.Delete(ctx, key)
 		return
 	}
-	key = c.prefix + key
+	key = backendKey(c.prefix + key)
 	c.forget([]string{key})
-	_ = c.backend.Set(ctx, key, data, c.ttl)
+	if c.backend.Set(ctx, key, data, c.ttl) != nil {
+		// Too large for the backend, or it is out of memory. Either way
+		// the old entry may still be there.
+		_, _ = c.backend.Delete(ctx, key)
+	}
 }
 
 // Delete removes keys. Like every write to the cache it is best effort:
@@ -260,7 +264,7 @@ func (c *ResultCache) Delete(ctx context.Context, keys ...string) {
 	}
 	full := make([]string, len(keys))
 	for i, k := range keys {
-		full[i] = c.prefix + k
+		full[i] = backendKey(c.prefix + k)
 	}
 	c.forget(full)
 	_, _ = c.backend.Delete(ctx, full...)

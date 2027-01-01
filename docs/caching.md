@@ -353,10 +353,26 @@ A column absent from a row map is **skipped rather than treated as
 NULL**: a change feed that reports only the columns it has must not be
 read as asserting the others were empty.
 
+## Invalidation from PostgreSQL
+
+Use [logical replication](cdc.md#invalidate-a-shared-result-cache)
+to pick up committed writes from other services, scripts and raw SQL.
+Include every relevant table in the publication and in
+`mirror.LogicalOptions.Tables`. Use a shared backend directly for
+result entries and topic generations. A process-local L1 can keep
+an old generation until its own TTL expires.
+
+The sink covers SELECTs with inferred table dependencies and scoped
+queries that include `engine.UnscopedTopic(table)`. It does not expire
+primary-key entries from `Entity.Get`, `engine.TTLOnly()` results or
+arbitrary `cache.LoadJSON` keys. Declare the base tables of views and
+functions explicitly. Invalidate manually after a migration or
+`TRUNCATE`, which the row stream does not cover.
+
 ## Anything that bypasses the entity layer owes the cache a call
 
-A raw `db.Exec`, a bulk `UPDATE`, a migration, a `TRUNCATE` — none of
-them announce anything:
+Without a replication consumer, a raw `db.Exec` or bulk `UPDATE` needs
+an explicit invalidation after commit:
 
 ```go
 _, err := db.Exec(ctx, `UPDATE orders SET status = 'archived' WHERE created_at < $1`, cutoff)

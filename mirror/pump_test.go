@@ -137,6 +137,10 @@ func TestPumpSurfacesCommitFailure(t *testing.T) {
 	if _, err := p.Step(context.Background()); err == nil {
 		t.Fatal("expected the commit failure to surface")
 	}
+	src.commitErr = nil
+	if n, err := p.Step(context.Background()); err != nil || n != 1 || src.committed != 1 {
+		t.Fatalf("retry: %d changes, %v, committed %d", n, err, src.committed)
+	}
 }
 
 func TestPumpIdleWhenSourceIsEmpty(t *testing.T) {
@@ -172,8 +176,6 @@ func TestPumpRetriesThenSucceeds(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		if _, err := p.Step(context.Background()); err != nil {
 			attempts++
-			// Replay the same batch, as a real source would.
-			src.pos = 0
 		}
 	}
 	if attempts != 2 {
@@ -181,6 +183,9 @@ func TestPumpRetriesThenSucceeds(t *testing.T) {
 	}
 	if len(sink.seen) != 1 {
 		t.Errorf("expected the batch to land once it stopped failing, got %d", len(sink.seen))
+	}
+	if src.pos != 1 || src.committed != 1 {
+		t.Errorf("fetched %d batches, committed %d, want one of each", src.pos, src.committed)
 	}
 }
 

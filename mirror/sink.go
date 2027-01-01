@@ -2,7 +2,7 @@ package mirror
 
 import "context"
 
-// Sink is a store that keeps a mirrored copy of a source table.
+// Sink applies a batch of source changes to a mirror or a result cache.
 //
 // Apply must be idempotent. Every [Source] this package supports
 // delivers at-least-once — that is what makes it durable — so a sink

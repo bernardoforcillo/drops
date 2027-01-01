@@ -14,6 +14,7 @@ import (
 // refuses to do — it does not acknowledge a batch any sink rejected,
 // it does not apply to the remaining sinks after one fails, and it
 // does not reorder changes.
+// Call Step or Run from one goroutine at a time.
 type Pump struct {
 	src      Source
 	sinks    []Sink
@@ -23,6 +24,11 @@ type Pump struct {
 	maxRetry int
 	backoff  func(attempt int) time.Duration
 	now      func() time.Time
+
+	// A logical stream advances on Fetch. Keep the batch until its
+	// acknowledgement succeeds so a retry cannot skip a failed sink.
+	pending []Change
+	commit  func(context.Context) error
 }
 
 // NewPump wires a source to sinks.
@@ -101,24 +107,22 @@ func (p *Pump) OnError(fn func(error)) *Pump {
 // Exposed separately from Run so a caller can drive the pump from
 // their own scheduler, and so tests do not have to race a goroutine.
 func (p *Pump) Step(ctx context.Context) (int, error) {
-	changes, commit, err := p.src.Fetch(ctx, p.batch)
-	if err != nil {
-		return 0, err
-	}
-	if len(changes) == 0 {
-		if commit != nil {
-			// A fetch can return no mirror changes but still have
-			// consumed source rows that need acknowledging.
-			return 0, commit(ctx)
+	if len(p.pending) == 0 && p.commit == nil {
+		changes, commit, err := p.src.Fetch(ctx, p.batch)
+		if err != nil {
+			return 0, err
 		}
-		return 0, nil
-	}
-	now := p.now()
-	for i := range changes {
-		changes[i] = changes[i].Normalized(now)
+		now := p.now()
+		for i := range changes {
+			changes[i] = changes[i].Normalized(now)
+		}
+		p.pending, p.commit = changes, commit
 	}
 	for _, s := range p.sinks {
-		if err := s.Apply(ctx, changes); err != nil {
+		if len(p.pending) == 0 {
+			break
+		}
+		if err := s.Apply(ctx, p.pending); err != nil {
 			// Stop at the first failure. Carrying on would
 			// acknowledge nothing anyway, and re-applying the
 			// batch is how it recovers — so the sinks that already
@@ -127,15 +131,18 @@ func (p *Pump) Step(ctx context.Context) (int, error) {
 			return 0, fmt.Errorf("drops/mirror: sink %s: %w", s.Name(), err)
 		}
 	}
-	if commit != nil {
-		if err := commit(ctx); err != nil {
+	// A batch with no matching changes may still need acknowledging.
+	if p.commit != nil {
+		if err := p.commit(ctx); err != nil {
 			// The batch is applied but not acknowledged, so it will
 			// be replayed. That is the at-least-once seam, and it
 			// is why sinks must be idempotent.
 			return 0, fmt.Errorf("drops/mirror: commit: %w", err)
 		}
 	}
-	return len(changes), nil
+	n := len(p.pending)
+	p.pending, p.commit = nil, nil
+	return n, nil
 }
 
 // Run pumps until ctx is cancelled.

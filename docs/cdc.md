@@ -345,6 +345,43 @@ from both a logical source and an outbox source** — both land in the
 same band with unrelated numbering, so the higher number wins
 regardless of which is newer.
 
+## Invalidate a shared result cache
+
+Use the same publication, slot and `LogicalSource` as for a mirror.
+Give the pump a cache sink. In this example `src` is the running
+source above, and `backend` is the shared Redis cache used by the
+readers. Every process must use the same Redis database and key prefix.
+
+```go
+results := engine.NewResultCache(backend, time.Minute)
+sink, err := mirror.NewCacheSink(results)
+if err != nil {
+    return err
+}
+pump, err := mirror.NewPump(src, sink)
+if err != nil {
+    return err
+}
+return pump.Run(ctx)
+```
+
+Run one consumer per slot. If a query reads from a mirror, put that
+mirror's sink before the cache sink in the same pump so the new rows
+are visible before the invalidation. For a cache over PostgreSQL itself,
+the cache sink alone is enough.
+
+An insert, update or delete invalidates the table and unscoped topics
+once per batch, even when the old row is unavailable. A qualified name
+such as `public.orders` also invalidates `orders`, the name inferred
+from SQL. A backend failure leaves the batch unacknowledged. The pump
+retries the same batch before fetching another. On a decoding error,
+fix the cause and restart the stream from its last acknowledged LSN.
+
+Reads can return the previous result between commit and invalidation.
+Monitor [slot lag](#the-slot-is-the-dangerous-part) and keep a TTL as a
+fallback. For immediate freshness, bypass the cache on that read.
+See [which results participate](caching.md#invalidation-from-postgresql).
+
 ## The seam a reseed usually gets wrong
 
 A mirror has to be filled with what is already there and then kept up

@@ -33,6 +33,21 @@ the `fuzz-crashers-*` artifact and restore its `testdata/fuzz` files
 under the corresponding packages. Run the package tests to replay
 the saved input.
 
+### PostgreSQL cache invalidation
+
+With `DROPS_PG_DSN` and `DROPS_REDIS_ADDR` set, run this from the
+repository root against a PostgreSQL test server with logical WAL and
+permission to create publications and slots.
+
+```sh
+go test -C integration -run '^TestPGXCacheInvalidationAcrossProcesses$' -count=1 -v
+```
+
+The reader warms two cached SELECTs and updates one table with raw SQL.
+A separate process consumes the commit through pgx and invalidates the
+Redis topics. The reader checks for a miss followed by a hit on the
+updated table and a hit on the untouched table.
+
 ### OLAP and Iceberg
 
 Run these commands from the repository root.
